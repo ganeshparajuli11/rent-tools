@@ -2773,3 +2773,7 @@ Needs a human:
   Vercel; delete the merged `auto/*` and probe branches; legal check on
   "remove personal details"; "Remove photo" hard-deletes; Resend and
   `CRON_SECRET`; Dependabot pull requests.
+
+After pushing: `main` run 90 (this log, commit `891064b`) passed, and
+`next` was rebased onto it; pull request #10's run 91 (commit `3a2db9b`)
+passed every check.

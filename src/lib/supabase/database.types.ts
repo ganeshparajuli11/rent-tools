@@ -702,6 +702,117 @@ export type Database = {
           },
         ];
       };
+      tenancy_tenants: {
+        Row: {
+          created_at: string;
+          created_by: string | null;
+          id: string;
+          is_lead: boolean;
+          organisation_id: string;
+          tenancy_id: string;
+          tenant_id: string;
+        };
+        Insert: {
+          created_at?: string;
+          created_by?: string | null;
+          id?: string;
+          is_lead?: boolean;
+          organisation_id: string;
+          tenancy_id: string;
+          tenant_id: string;
+        };
+        Update: {
+          created_at?: string;
+          created_by?: string | null;
+          id?: string;
+          is_lead?: boolean;
+          organisation_id?: string;
+          tenancy_id?: string;
+          tenant_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "tenancy_tenants_organisation_id_fkey";
+            columns: ["organisation_id"];
+            isOneToOne: false;
+            referencedRelation: "organisations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "tenancy_tenants_tenancy_id_organisation_id_fkey";
+            columns: ["tenancy_id", "organisation_id"];
+            isOneToOne: false;
+            referencedRelation: "tenancies";
+            referencedColumns: ["id", "organisation_id"];
+          },
+          {
+            foreignKeyName: "tenancy_tenants_tenant_id_organisation_id_fkey";
+            columns: ["tenant_id", "organisation_id"];
+            isOneToOne: false;
+            referencedRelation: "tenants";
+            referencedColumns: ["id", "organisation_id"];
+          },
+        ];
+      };
+      tenants: {
+        Row: {
+          address_line1: string | null;
+          address_line2: string | null;
+          archived_at: string | null;
+          city: string | null;
+          created_at: string;
+          details_removed_at: string | null;
+          email: string | null;
+          full_name: string;
+          id: string;
+          notes: string | null;
+          organisation_id: string;
+          phone: string | null;
+          postcode: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          address_line1?: string | null;
+          address_line2?: string | null;
+          archived_at?: string | null;
+          city?: string | null;
+          created_at?: string;
+          details_removed_at?: string | null;
+          email?: string | null;
+          full_name: string;
+          id?: string;
+          notes?: string | null;
+          organisation_id: string;
+          phone?: string | null;
+          postcode?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          address_line1?: string | null;
+          address_line2?: string | null;
+          archived_at?: string | null;
+          city?: string | null;
+          created_at?: string;
+          details_removed_at?: string | null;
+          email?: string | null;
+          full_name?: string;
+          id?: string;
+          notes?: string | null;
+          organisation_id?: string;
+          phone?: string | null;
+          postcode?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "tenants_organisation_id_fkey";
+            columns: ["organisation_id"];
+            isOneToOne: false;
+            referencedRelation: "organisations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;

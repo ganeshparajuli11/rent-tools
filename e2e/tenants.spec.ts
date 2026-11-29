@@ -80,7 +80,8 @@ test.describe("tenants", () => {
     await page.getByLabel("Deposit, in pounds (optional)").fill("600");
     await page.getByRole("button", { name: "Save tenant" }).click();
 
-    // Tenant page
+    // Tenancy page
+    await expect(page).toHaveURL(/\/tenancies\//);
     await expect(
       page.getByRole("heading", { level: 1, name: "Amira Khan" }),
     ).toBeVisible();
@@ -100,7 +101,8 @@ test.describe("tenants", () => {
 
     // Change the rent
     await page.getByRole("link", { name: "Amira Khan" }).click();
-    await page.getByRole("link", { name: "Edit tenant" }).click();
+    await page.getByRole("link", { name: "Edit rent and dates" }).click();
+    await expect(page.getByLabel("Tenant's name")).toHaveCount(0);
     await page.getByLabel("Rent each month, in pounds").fill("575.50");
     await page.getByRole("button", { name: "Save changes" }).click();
     await expect(

@@ -138,7 +138,7 @@ export function RoomList({
                 {room.tenant ? (
                   <span className="flex flex-col text-base">
                     <Link
-                      href={`/tenants/${room.tenant.id}`}
+                      href={`/tenancies/${room.tenant.id}`}
                       className="inline-flex min-h-11 items-center self-start font-medium break-words underline underline-offset-4"
                     >
                       {room.tenant.name}

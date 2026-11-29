@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { RoleNotice } from "@/components/app/role-notice";
 import { TenantWizard } from "@/components/tenants/tenant-wizard";
 import { buttonVariants } from "@/components/ui/button";
 import { todayInLondon } from "@/lib/dates";
@@ -10,7 +11,9 @@ import { createClient } from "@/lib/supabase/server";
 import { cn } from "@/lib/utils";
 import { idSchema } from "@/lib/validation/homes";
 import { requireUser } from "@/server/auth";
+import { hasRoleAtLeast } from "@/server/context";
 import { getHome } from "@/server/homes";
+import { listTenantOptions } from "@/server/tenants";
 
 export const metadata: Metadata = { title: "Add a tenant" };
 
@@ -26,14 +29,21 @@ export default async function NewTenantPage({
   const { id } = await params;
   if (!idSchema.safeParse(id).success) notFound();
 
-  const { room: roomParam } = await searchParams;
+  const { room: roomParam, tenant: tenantParam } = await searchParams;
   const roomValue = Array.isArray(roomParam) ? roomParam[0] : roomParam;
+  const tenantValue = Array.isArray(tenantParam) ? tenantParam[0] : tenantParam;
   if (roomValue !== undefined && !idSchema.safeParse(roomValue).success) {
     notFound();
   }
 
   const supabase = await createClient();
-  const home = await getHome({ supabase, userId: user.id }, id);
+  const ctx = { supabase, userId: user.id };
+  const [home, canAdd, tenantOptions] = await Promise.all([
+    getHome(ctx, id),
+    hasRoleAtLeast(ctx, "manager"),
+    // People already in the tenants list, to pick instead of typing again.
+    listTenantOptions(ctx),
+  ]);
   if (!home || home.archived) notFound();
 
   const room = roomValue
@@ -51,6 +61,19 @@ export default async function NewTenantPage({
       Cancel
     </Link>
   );
+
+  if (!canAdd) {
+    return (
+      <div className="flex max-w-xl flex-col gap-6">
+        {backLink}
+        <h1 className="text-2xl font-semibold">Add a tenant</h1>
+        <RoleNotice
+          min="manager"
+          back={{ href: homeHref, label: `Back to ${home.name}` }}
+        />
+      </div>
+    );
+  }
 
   // Let by the room, and no room chosen yet: pick an empty room first.
   if (!room && home.rooms.length > 0) {
@@ -92,6 +115,9 @@ export default async function NewTenantPage({
   }
 
   const currentTenant = room ? room.tenant : home.wholeHomeTenant;
+  // `?tenant=` picks someone from the list, if they are in it.
+  const pickedTenant =
+    tenantOptions.find((option) => option.id === tenantValue)?.id ?? null;
   const place = room ? `${room.name}, ${home.name}` : home.name;
 
   if (currentTenant) {
@@ -104,7 +130,7 @@ export default async function NewTenantPage({
           out before you add someone new.
         </p>
         <Link
-          href={`/tenants/${currentTenant.id}`}
+          href={`/tenancies/${currentTenant.id}`}
           className={cn(buttonVariants({ size: "lg" }), "h-12 px-6 text-base")}
         >
           Go to {currentTenant.name}
@@ -124,6 +150,8 @@ export default async function NewTenantPage({
         homeId={home.id}
         roomId={room ? room.id : null}
         today={todayInLondon()}
+        tenantOptions={tenantOptions}
+        tenantId={pickedTenant}
       />
     </div>
   );

@@ -7,8 +7,12 @@ import { useEffect, useRef, useState } from "react";
 import { useForm, type FieldPath } from "react-hook-form";
 import { toast } from "sonner";
 
-import { createTenantAction } from "@/app/(app)/tenants/actions";
-import { applyServerErrors } from "@/components/form-fields";
+import { createTenantAction } from "@/app/(app)/tenancies/actions";
+import {
+  applyServerErrors,
+  ChoiceField,
+  SelectField,
+} from "@/components/form-fields";
 import { Button } from "@/components/ui/button";
 import {
   TENANT_STEP_FIELDS,
@@ -20,6 +24,7 @@ import {
 import {
   TenantContactFields,
   TenantDepositFields,
+  type TenancyForm,
   TenantRentFields,
 } from "./tenant-fields";
 
@@ -43,16 +48,25 @@ function stepOf(field: string): Step {
  * "Add a tenant" in three short steps. One form holds every answer, so going
  * Back keeps what was typed. Each step is validated before moving on, and
  * the server checks everything again with the same schema.
+ *
+ * Step 1 adds a new person, or picks someone already in the tenants list
+ * (roadmap C2), for example a tenant moving to another room.
  */
 export function TenantWizard({
   homeId,
   roomId,
   today,
+  tenantOptions,
+  tenantId = null,
 }: {
   homeId: string;
   roomId: string | null;
   /** Today's date in London ("YYYY-MM-DD"), worked out on the server. */
   today: string;
+  /** Current tenant records, for "Someone already in your list". */
+  tenantOptions: { id: string; name: string }[];
+  /** Picked already (from a tenant's page). */
+  tenantId?: string | null;
 }) {
   const router = useRouter();
   const [step, setStep] = useState<Step>(1);
@@ -60,20 +74,28 @@ export function TenantWizard({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const firstRender = useRef(true);
 
+  const blank = {
+    name: "",
+    phone: "",
+    email: "",
+    rent: "",
+    dueDay: "",
+    startDate: today,
+    deposit: "",
+  };
+  const defaultValues: TenantInput = tenantId
+    ? { ...blank, who: "existing", tenantId }
+    : { ...blank, who: "new", tenantId: "" };
   const form = useForm<TenantInput, unknown, TenantValues>({
     resolver: zodResolver(tenantSchema),
-    defaultValues: {
-      name: "",
-      phone: "",
-      email: "",
-      rent: "",
-      dueDay: "",
-      startDate: today,
-      deposit: "",
-    },
+    defaultValues,
     mode: "onTouched",
     shouldUnregister: false,
   });
+
+  const existing = form.watch("who") === "existing";
+  // The rent and deposit groups only read the tenancy's own fields.
+  const tenancyForm = form as unknown as TenancyForm;
 
   // Move focus to the new step's heading so screen readers announce it.
   useEffect(() => {
@@ -107,7 +129,7 @@ export function TenantWizard({
     );
     if (result.ok) {
       toast.success("Tenant added");
-      router.push(`/tenants/${result.data.id}`);
+      router.push(`/tenancies/${result.data.id}`);
       return;
     }
     const firstField = applyServerErrors(form, result.fieldErrors);
@@ -164,9 +186,41 @@ export function TenantWizard({
         ) : null}
       </div>
 
-      {step === 1 ? <TenantContactFields form={form} /> : null}
-      {step === 2 ? <TenantRentFields form={form} /> : null}
-      {step === 3 ? <TenantDepositFields form={form} /> : null}
+      {step === 1 ? (
+        <div className="flex flex-col gap-5">
+          {tenantOptions.length > 0 ? (
+            <ChoiceField
+              form={form}
+              name="who"
+              label="Are they already in your tenants list?"
+              options={[
+                { value: "new", label: "No, a new tenant" },
+                {
+                  value: "existing",
+                  label: "Yes, choose them from the list",
+                  description: "For example someone moving to another room.",
+                },
+              ]}
+            />
+          ) : null}
+          {existing && tenantOptions.length > 0 ? (
+            <SelectField
+              form={form}
+              name="tenantId"
+              label="Tenant"
+              placeholder="Choose a tenant"
+              options={tenantOptions.map((option) => ({
+                value: option.id,
+                label: option.name,
+              }))}
+            />
+          ) : (
+            <TenantContactFields form={form} />
+          )}
+        </div>
+      ) : null}
+      {step === 2 ? <TenantRentFields form={tenancyForm} /> : null}
+      {step === 3 ? <TenantDepositFields form={tenancyForm} /> : null}
 
       {formError ? (
         <p

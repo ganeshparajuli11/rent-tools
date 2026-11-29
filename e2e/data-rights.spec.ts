@@ -7,8 +7,8 @@ import { createTestUser, hasAdminEnv } from "./helpers/auth";
 /**
  * Data rights, on a phone and on a desktop (both Playwright projects run
  * this file): download the tenants file from Settings, then remove a past
- * tenant's personal details and check they are gone from the page and the
- * next download.
+ * tenant's personal details on their tenant record and check they are
+ * gone from the page, their tenancy and the next download.
  */
 test.describe("data rights", () => {
   test.skip(
@@ -67,7 +67,16 @@ test.describe("data rights", () => {
     await expect(
       page.getByRole("heading", { level: 1, name: "Sam Patel" }),
     ).toBeVisible();
+    const tenancyUrl = page.url();
+    expect(tenancyUrl).toMatch(/\/tenancies\//);
+
+    // Their tenant record (roadmap C2), from the Tenant card.
+    await page.getByRole("link", { name: /Sam Patel/ }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Sam Patel" }),
+    ).toBeVisible();
     const tenantUrl = page.url();
+    expect(tenantUrl).toMatch(/\/tenants\//);
 
     // A current tenant cannot have their details removed.
     await expect(
@@ -80,10 +89,11 @@ test.describe("data rights", () => {
     expect(before).toContain('"07700 900321"');
     expect(before).toContain('"800.00"');
 
-    // Move them out, then remove their details.
-    await page.goto(tenantUrl);
+    // Move them out, then remove their details on their record.
+    await page.goto(tenancyUrl);
     await page.getByRole("button", { name: "Tenant moved out" }).click();
     await expect(page.getByText(/This tenant moved out on/)).toBeVisible();
+    await page.goto(tenantUrl);
 
     const remove = page.getByRole("button", {
       name: "Remove their personal details",
@@ -121,6 +131,17 @@ test.describe("data rights", () => {
     await expect(page.getByRole("link", { name: "Edit tenant" })).toHaveCount(
       0,
     );
+
+    // Their tenancy shows the same, with the rent kept.
+    await page.goto(tenancyUrl);
+    await expect(
+      page.getByRole("heading", {
+        level: 1,
+        name: "Former tenant (details removed)",
+      }),
+    ).toBeVisible();
+    await expect(page.getByText("£800 a month, due on the 1st")).toBeVisible();
+    await expect(page.getByText("07700 900321")).toHaveCount(0);
 
     // Gone from the next download too; their rent is still there.
     const after = await downloadTenants(page);

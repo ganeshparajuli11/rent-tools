@@ -7,7 +7,9 @@
  * What it does:
  *  1. Uses the service role key ONLY to create two throwaway users (A and B)
  *     and sign them in. No emails are sent.
- *  2. The sign-up trigger gives each user their own organisation.
+ *  2. Each user sets up their own organisation through the database
+ *     function create_organisation, as the /setup screen does (the sign-up
+ *     trigger only makes a profile).
  *  3. Each user, through their own session (publishable key + RLS), creates
  *     one row in every business table.
  *  4. Checks each user sees only their own organisation's rows, cannot write
@@ -23,18 +25,21 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Database } from "@/lib/supabase/database.types";
 import { REMOVED_TENANT_NAME } from "@/lib/validation/data-rights";
 import type { UpdateHomeValues } from "@/lib/validation/homes";
-import type { TenantValues } from "@/lib/validation/tenants";
+import { ALREADY_SET_UP } from "@/lib/validation/organisation";
+import type { TenancyValues, TenantValues } from "@/lib/validation/tenants";
 import { todayInLondon } from "@/lib/dates";
 import { addMonths, monthOf, monthStart } from "@/lib/rent";
 import { type Ctx, UserFacingError } from "@/server/context";
 import { getDashboard } from "@/server/dashboard";
 import { exportData } from "@/server/data-export";
 import * as homes from "@/server/homes";
+import * as organisation from "@/server/organisation";
 import * as rent from "@/server/rent";
 import type { EmailMessage } from "@/server/email";
 import { sendOverdueDigests } from "@/server/overdue-reminders";
 import { generateAllRentCharges } from "@/server/rent-charges";
 import * as settings from "@/server/settings";
+import * as tenancies from "@/server/tenancies";
 import * as tenants from "@/server/tenants";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -65,6 +70,8 @@ type TableName =
   | "owner_leases"
   | "rooms"
   | "tenancies"
+  | "tenants"
+  | "tenancy_tenants"
   | "rent_charges"
   | "payments"
   | "audit_log";
@@ -76,6 +83,8 @@ const TABLES: TableName[] = [
   "owner_leases",
   "rooms",
   "tenancies",
+  "tenants",
+  "tenancy_tenants",
   "rent_charges",
   "payments",
   "audit_log",
@@ -93,6 +102,8 @@ const UPDATE_PATCH: Record<TableName, Record<string, unknown>> = {
   owner_leases: { owner_phone: "hacked" },
   rooms: { name: "hacked" },
   tenancies: { tenant_phone: "hacked" },
+  tenants: { notes: "hacked" },
+  tenancy_tenants: { is_lead: false },
   rent_charges: { amount_pence: 1 },
   payments: { note: "hacked" },
   audit_log: { action: "hacked" },
@@ -126,7 +137,7 @@ async function createSignedInUser(label: "A" | "B"): Promise<TestUser> {
   const created = await admin.auth.admin.createUser({
     email,
     email_confirm: true,
-    user_metadata: { organisation_name: `RLS test ${runId} ${label}` },
+    user_metadata: { full_name: `Tester ${label} Example` },
   });
   if (created.error || !created.data.user) {
     throw new Error(`create user ${label} failed: ${created.error?.message}`);
@@ -152,7 +163,18 @@ async function createSignedInUser(label: "A" | "B"): Promise<TestUser> {
     `sign in ${label}`,
   );
 
-  // The sign-up trigger should have made exactly one owner membership.
+  // Set up the organisation as the /setup screen does.
+  must(
+    await client.rpc("create_organisation", {
+      org_name: `RLS test ${runId} ${label}`,
+      org_account_type: label === "A" ? "landlord" : "property_manager",
+      org_contact_email: `contact-${label.toLowerCase()}@example.com`,
+      creator_full_name: `Tester ${label} Example`,
+    }),
+    `set up organisation ${label}`,
+  );
+
+  // That should have made exactly one owner membership.
   const membership = must<{
     id: string;
     organisation_id: string;
@@ -203,6 +225,17 @@ async function createSignedInUser(label: "A" | "B"): Promise<TestUser> {
     deposit_pence: 60_000,
     start_date: "2026-01-05",
   });
+  // The tenant record (roadmap C2), linked as the lead tenant.
+  const tenantRecord = await insert("tenants", {
+    organisation_id: orgId,
+    full_name: `Tenant ${label}`,
+  });
+  const tenancyTenant = await insert("tenancy_tenants", {
+    organisation_id: orgId,
+    tenancy_id: tenancy,
+    tenant_id: tenantRecord,
+    created_by: userId,
+  });
   const rentCharge = await insert("rent_charges", {
     organisation_id: orgId,
     tenancy_id: tenancy,
@@ -235,6 +268,8 @@ async function createSignedInUser(label: "A" | "B"): Promise<TestUser> {
       owner_leases: ownerLease,
       rooms: room,
       tenancies: tenancy,
+      tenants: tenantRecord,
+      tenancy_tenants: tenancyTenant,
       rent_charges: rentCharge,
       payments: payment,
       audit_log: audit,
@@ -278,6 +313,15 @@ function rowForOrg(
         rent_pence: 1,
         due_day: 1,
         start_date: "2026-01-01",
+      };
+    case "tenants":
+      return { organisation_id: orgId, full_name: "Sneaky" };
+    case "tenancy_tenants":
+      return {
+        organisation_id: orgId,
+        tenancy_id: other.ids.tenancies,
+        tenant_id: other.ids.tenants,
+        is_lead: false,
       };
     case "rent_charges":
       return {
@@ -455,6 +499,268 @@ describe("row-level security isolation", () => {
 });
 
 /**
+ * Roadmap B2: setting up an organisation and profiles. Profiles belong to
+ * people, not organisations, so they are checked here rather than in the
+ * table loop above: you see your own profile and those of people in your
+ * organisations, change only your own, and delete none.
+ */
+describe("organisation set-up and profiles", () => {
+  const ctxOf = (user: { client: SupabaseClient; userId: string }): Ctx => ({
+    supabase: user.client as unknown as SupabaseClient<Database>,
+    userId: user.userId,
+  });
+
+  /** A third user with no organisation yet, signed in. */
+  async function createUserWithoutOrganisation() {
+    const email = `rls-test-${runId}-c-${randomUUID().slice(0, 6)}@example.com`;
+    const created = await admin.auth.admin.createUser({
+      email,
+      email_confirm: true,
+      user_metadata: { full_name: "Tester C Example" },
+    });
+    if (created.error || !created.data.user) {
+      throw new Error(`create user C failed: ${created.error?.message}`);
+    }
+    const userId = created.data.user.id;
+    createdUserIds.push(userId);
+    const link = await admin.auth.admin.generateLink({
+      type: "magiclink",
+      email,
+    });
+    if (link.error || !link.data.properties) {
+      throw new Error(`generate link C failed: ${link.error?.message}`);
+    }
+    const client = createClient(url!, publishableKey!, clientOptions);
+    must(
+      await client.auth.verifyOtp({
+        type: "email",
+        token_hash: link.data.properties.hashed_token,
+      }),
+      "sign in C",
+    );
+    return { userId, client };
+  }
+
+  it("set-up stored the account type and contact email, made an owner and audited without personal details", async () => {
+    const { data: org } = await a.client
+      .from("organisations")
+      .select("name, account_type, contact_email")
+      .eq("id", a.orgId)
+      .single();
+    expect(org).toEqual({
+      name: `RLS test ${runId} A`,
+      account_type: "landlord",
+      contact_email: "contact-a@example.com",
+    });
+
+    const { data: audit } = await a.client
+      .from("audit_log")
+      .select("user_id, record_id, changes")
+      .eq("action", "organisation.created");
+    expect(audit).toEqual([
+      {
+        user_id: a.userId,
+        record_id: a.orgId,
+        changes: { account_type: "landlord" },
+      },
+    ]);
+  });
+
+  it("nobody sets up a second organisation, inserts one directly, or calls set-up signed out", async () => {
+    const again = await a.client.rpc("create_organisation", {
+      org_name: "Second org",
+      org_account_type: "landlord",
+      org_contact_email: "second@example.com",
+      creator_full_name: "Tester A Example",
+    });
+    expect(again.error?.code).toBe("PD001");
+
+    await expect(
+      organisation.setUpOrganisation(ctxOf(a), {
+        fullName: "Tester A Example",
+        organisationName: "Second org",
+        accountType: "landlord",
+        contactEmail: "second@example.com",
+      }),
+    ).rejects.toThrow(ALREADY_SET_UP);
+
+    const direct = await a.client
+      .from("organisations")
+      .insert({ name: "Sneaky org" })
+      .select("id");
+    expect(direct.error).not.toBeNull();
+
+    const signedOut = await anon.rpc("create_organisation", {
+      org_name: "Anon org",
+      org_account_type: "landlord",
+      org_contact_email: "anon@example.com",
+      creator_full_name: "Anon",
+    });
+    expect(signedOut.error).not.toBeNull();
+
+    const { count } = await admin
+      .from("memberships")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", a.userId);
+    expect(count).toBe(1);
+  });
+
+  it("set-up refuses values that are not valid", async () => {
+    const c = await createUserWithoutOrganisation();
+    for (const args of [
+      { org_name: " ", org_account_type: "landlord" },
+      { org_name: "Org C", org_account_type: "tenant" },
+      { org_name: "Org C", org_contact_email: "not-an-email" },
+      { org_name: "Org C", creator_full_name: " " },
+    ]) {
+      const { error } = await c.client.rpc("create_organisation", {
+        org_account_type: "landlord",
+        org_contact_email: "c@example.com",
+        creator_full_name: "Tester C Example",
+        ...args,
+      });
+      expect(error?.code, JSON.stringify(args)).toBe("22023");
+    }
+    const { count } = await admin
+      .from("memberships")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", c.userId);
+    expect(count).toBe(0);
+    expect(await organisation.hasOrganisation(ctxOf(c))).toBe(false);
+  });
+
+  it("each person sees their own profile, and colleagues' only once they share an organisation", async () => {
+    const c = await createUserWithoutOrganisation();
+
+    // The sign-up trigger made C's profile with the name given at sign-up.
+    expect(await organisation.getFullName(ctxOf(c))).toBe("Tester C Example");
+    // C has no organisation, so sees no organisation and no one else.
+    const { data: cOrgs } = await c.client.from("organisations").select("id");
+    expect(cOrgs).toEqual([]);
+    const { data: cSees } = await c.client.from("profiles").select("id");
+    expect(cSees?.map((p) => p.id)).toEqual([c.userId]);
+
+    for (const [me, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const { data } = await me.client.from("profiles").select("id, full_name");
+      const ids = (data ?? []).map((p) => p.id);
+      expect(ids, `${me.label} sees own profile`).toContain(me.userId);
+      expect(ids, `${me.label} must not see ${other.label}`).not.toContain(
+        other.userId,
+      );
+      expect(ids).not.toContain(c.userId);
+      expect(await organisation.getFullName(ctxOf(me))).toBe(
+        `Tester ${me.label} Example`,
+      );
+    }
+
+    // C joins A's organisation as staff (test setup, service role): now A
+    // and C see each other's profiles, and B still sees neither.
+    must(
+      await admin
+        .from("memberships")
+        .insert({ user_id: c.userId, organisation_id: a.orgId, role: "staff" })
+        .select("id")
+        .single(),
+      "add C to A's organisation",
+    );
+    const { data: aSees } = await a.client.from("profiles").select("id");
+    expect(aSees?.map((p) => p.id)).toEqual(
+      expect.arrayContaining([a.userId, c.userId]),
+    );
+    const { data: cSeesNow } = await c.client.from("profiles").select("id");
+    expect(cSeesNow?.map((p) => p.id)).toEqual(
+      expect.arrayContaining([a.userId, c.userId]),
+    );
+    const { data: bSees } = await b.client.from("profiles").select("id");
+    expect(bSees?.map((p) => p.id)).toEqual([b.userId]);
+
+    // Being colleagues does not let C change A's name, or set up an
+    // organisation of their own now they have one.
+    const changed = await c.client
+      .from("profiles")
+      .update({ full_name: "Hacked" })
+      .eq("id", a.userId)
+      .select("id");
+    expect(changed.error !== null || changed.data?.length === 0).toBe(true);
+    expect(await organisation.getFullName(ctxOf(a))).toBe("Tester A Example");
+
+    await admin.from("memberships").delete().eq("user_id", c.userId);
+  });
+
+  it("people change only their own name, and nobody deletes or forges a profile", async () => {
+    const own = await a.client
+      .from("profiles")
+      .update({ full_name: "Tester A Renamed" })
+      .eq("id", a.userId)
+      .select("full_name")
+      .single();
+    expect(own.data?.full_name).toBe("Tester A Renamed");
+
+    const others = await a.client
+      .from("profiles")
+      .update({ full_name: "Hacked" })
+      .eq("id", b.userId)
+      .select("id");
+    expect(others.error !== null || others.data?.length === 0).toBe(true);
+
+    const deleted = await a.client
+      .from("profiles")
+      .delete()
+      .eq("id", a.userId)
+      .select("id");
+    expect(deleted.error !== null || deleted.data?.length === 0).toBe(true);
+
+    const forged = await a.client
+      .from("profiles")
+      .insert({ id: b.userId, full_name: "Forged" })
+      .select("id");
+    expect(forged.error).not.toBeNull();
+
+    const { data: still } = await admin
+      .from("profiles")
+      .select("id, full_name")
+      .in("id", [a.userId, b.userId])
+      .order("full_name");
+    expect(still).toEqual(
+      expect.arrayContaining([
+        { id: a.userId, full_name: "Tester A Renamed" },
+        { id: b.userId, full_name: "Tester B Example" },
+      ]),
+    );
+
+    const { data: anonSees } = await anon.from("profiles").select("id");
+    expect(anonSees ?? []).toHaveLength(0);
+
+    await a.client
+      .from("profiles")
+      .update({ full_name: "Tester A Example" })
+      .eq("id", a.userId);
+  });
+
+  it("B cannot change A's account type or contact email", async () => {
+    await b.client
+      .from("organisations")
+      .update({
+        account_type: "property_manager",
+        contact_email: "x@example.com",
+      })
+      .eq("id", a.orgId);
+    const { data } = await admin
+      .from("organisations")
+      .select("account_type, contact_email")
+      .eq("id", a.orgId)
+      .single();
+    expect(data).toEqual({
+      account_type: "landlord",
+      contact_email: "contact-a@example.com",
+    });
+  });
+});
+
+/**
  * The homes server actions are thin wrappers (session check, Zod, rate
  * limit) around these data functions. Calling the functions with user A's
  * own session client tests exactly the code the actions run.
@@ -579,15 +885,17 @@ describe("tenants server actions: user A cannot touch user B's tenants", () => {
     userId: user.userId,
   });
 
-  const values: TenantValues = {
-    name: "Taken over",
-    phone: null,
-    email: null,
+  const terms: TenancyValues = {
     rentPence: 1,
     dueDay: 1,
     startDate: "2026-02-01",
     depositPence: 0,
   };
+  const newTenant = (name: string, email: string | null = null) => ({
+    tenant: { kind: "new" as const, name, phone: null, email },
+    ...terms,
+  });
+  const values: TenantValues = newTenant("Taken over");
 
   async function snapshotB() {
     const { data } = await admin
@@ -599,8 +907,8 @@ describe("tenants server actions: user A cannot touch user B's tenants", () => {
   }
 
   it("cannot read B's tenant, and B's tenant is not on A's home", async () => {
-    expect(await tenants.getTenant(ctxOf(a), b.ids.tenancies)).toBeNull();
-    expect((await tenants.getTenant(ctxOf(b), b.ids.tenancies))?.name).toBe(
+    expect(await tenancies.getTenancy(ctxOf(a), b.ids.tenancies)).toBeNull();
+    expect((await tenancies.getTenancy(ctxOf(b), b.ids.tenancies))?.name).toBe(
       "Tenant B",
     );
 
@@ -616,7 +924,7 @@ describe("tenants server actions: user A cannot touch user B's tenants", () => {
       [
         "createTenant in B's home",
         () =>
-          tenants.createTenant(
+          tenancies.createTenant(
             ctx,
             { homeId: b.ids.properties, roomId: null },
             values,
@@ -625,7 +933,7 @@ describe("tenants server actions: user A cannot touch user B's tenants", () => {
       [
         "createTenant in B's room",
         () =>
-          tenants.createTenant(
+          tenancies.createTenant(
             ctx,
             { homeId: b.ids.properties, roomId: b.ids.rooms },
             values,
@@ -634,7 +942,7 @@ describe("tenants server actions: user A cannot touch user B's tenants", () => {
       [
         "createTenant in A's home but B's room",
         () =>
-          tenants.createTenant(
+          tenancies.createTenant(
             ctx,
             { homeId: a.ids.properties, roomId: b.ids.rooms },
             values,
@@ -642,12 +950,12 @@ describe("tenants server actions: user A cannot touch user B's tenants", () => {
       ],
       [
         "updateTenant",
-        () => tenants.updateTenant(ctx, b.ids.tenancies, values),
+        () => tenancies.updateTenant(ctx, b.ids.tenancies, terms),
       ],
-      ["moveTenantOut", () => tenants.moveTenantOut(ctx, b.ids.tenancies)],
+      ["moveTenantOut", () => tenancies.moveTenantOut(ctx, b.ids.tenancies)],
       [
         "undoMoveTenantOut",
-        () => tenants.undoMoveTenantOut(ctx, b.ids.tenancies),
+        () => tenancies.undoMoveTenantOut(ctx, b.ids.tenancies),
       ],
     ];
 
@@ -674,20 +982,18 @@ describe("tenants server actions: user A cannot touch user B's tenants", () => {
     const [room1, room2] = home!.rooms;
     const place = { homeId: created.id, roomId: room1!.id };
 
-    const first = await tenants.createTenant(ctx, place, {
-      ...values,
-      name: "Amira Khan",
-      email: "amira@example.com",
+    const first = await tenancies.createTenant(ctx, place, {
+      ...newTenant("Amira Khan", "amira@example.com"),
       rentPence: 55_000,
       dueDay: 5,
     });
 
     // The room is taken; the other room is not; the home needs a room.
     await expect(
-      tenants.createTenant(ctx, place, values),
+      tenancies.createTenant(ctx, place, values),
     ).rejects.toBeInstanceOf(UserFacingError);
     await expect(
-      tenants.createTenant(ctx, { homeId: created.id, roomId: null }, values),
+      tenancies.createTenant(ctx, { homeId: created.id, roomId: null }, values),
     ).rejects.toBeInstanceOf(UserFacingError);
     // A room with a tenant cannot be archived, nor can its home.
     await expect(
@@ -704,42 +1010,41 @@ describe("tenants server actions: user A cannot touch user B's tenants", () => {
     ]);
 
     // Edit the rent, then read it back.
-    await tenants.updateTenant(ctx, first.id, {
-      ...values,
-      name: "Amira Khan",
-      email: "amira@example.com",
+    await tenancies.updateTenant(ctx, first.id, {
+      ...terms,
       rentPence: 60_000,
       dueDay: 5,
     });
-    const detail = await tenants.getTenant(ctx, first.id);
+    const detail = await tenancies.getTenancy(ctx, first.id);
     expect(detail?.rentPence).toBe(60_000);
     expect(detail?.home.id).toBe(created.id);
     expect(detail?.room?.id).toBe(room1!.id);
     expect(detail?.endDate).toBeNull();
 
     // Moved out frees the room; undo takes it back.
-    await tenants.moveTenantOut(ctx, first.id);
-    expect((await tenants.getTenant(ctx, first.id))?.endDate).not.toBeNull();
+    await tenancies.moveTenantOut(ctx, first.id);
+    expect((await tenancies.getTenancy(ctx, first.id))?.endDate).not.toBeNull();
     const freed = await homes.getHome(ctx, created.id);
     expect(freed?.rooms[0]?.tenant).toBeNull();
     expect(freed?.pastTenants.map((t) => t.name)).toEqual(["Amira Khan"]);
 
-    await tenants.undoMoveTenantOut(ctx, first.id);
-    expect((await tenants.getTenant(ctx, first.id))?.endDate).toBeNull();
+    await tenancies.undoMoveTenantOut(ctx, first.id);
+    expect((await tenancies.getTenancy(ctx, first.id))?.endDate).toBeNull();
 
     // Moved out again, someone new moves in: the old tenant cannot come back.
-    await tenants.moveTenantOut(ctx, first.id);
-    const second = await tenants.createTenant(ctx, place, {
-      ...values,
-      name: "Ben Osei",
-    });
+    await tenancies.moveTenantOut(ctx, first.id);
+    const second = await tenancies.createTenant(
+      ctx,
+      place,
+      newTenant("Ben Osei"),
+    );
     await expect(
-      tenants.undoMoveTenantOut(ctx, first.id),
+      tenancies.undoMoveTenantOut(ctx, first.id),
     ).rejects.toBeInstanceOf(UserFacingError);
-    await tenants.createTenant(
+    await tenancies.createTenant(
       ctx,
       { homeId: created.id, roomId: room2!.id },
-      { ...values, name: "Cara Lee" },
+      newTenant("Cara Lee"),
     );
 
     const after = await homes.getHome(ctx, created.id);
@@ -865,16 +1170,14 @@ describe("rent server actions: user A cannot touch user B's rent or payments", (
       owner: { name: "Owner", phone: null, rentPence: 40_000, dueDay: 1 },
     });
     const values: TenantValues = {
-      name: "Rent Payer",
-      phone: null,
-      email: null,
+      tenant: { kind: "new", name: "Rent Payer", phone: null, email: null },
       rentPence: 60_000,
       dueDay: 1,
       // Moved in on the first day of last month: two months of rent.
       startDate: monthStart(lastMonth),
       depositPence: 0,
     };
-    const tenant = await tenants.createTenant(
+    const tenant = await tenancies.createTenant(
       ctx,
       { homeId: created.id, roomId: null },
       values,
@@ -898,7 +1201,7 @@ describe("rent server actions: user A cannot touch user B's rent or payments", (
     expect(charges.map((c) => c.amount_pence)).toEqual([60_000, 60_000]);
 
     // A rent change makes no new charges and leaves old amounts alone.
-    await tenants.updateTenant(ctx, tenant.id, {
+    await tenancies.updateTenant(ctx, tenant.id, {
       ...values,
       rentPence: 65_000,
     });
@@ -1129,8 +1432,14 @@ describe("data rights: downloads and removing a tenant's details stay inside eac
       .eq("id", b.ids.tenancies)
       .single();
 
+    const beforeRecord = await admin
+      .from("tenants")
+      .select("full_name, details_removed_at")
+      .eq("id", b.ids.tenants)
+      .single();
+
     await expect(
-      tenants.removeTenantDetails(ctxOf(a), b.ids.tenancies),
+      tenants.removeTenantDetails(ctxOf(a), b.ids.tenants),
     ).rejects.toBeInstanceOf(UserFacingError);
 
     const after = await admin
@@ -1139,6 +1448,12 @@ describe("data rights: downloads and removing a tenant's details stay inside eac
       .eq("id", b.ids.tenancies)
       .single();
     expect(after.data).toEqual(before.data);
+    const afterRecord = await admin
+      .from("tenants")
+      .select("full_name, details_removed_at")
+      .eq("id", b.ids.tenants)
+      .single();
+    expect(afterRecord.data).toEqual(beforeRecord.data);
   });
 
   it("removes a past tenant's details but keeps their rent (positive control)", async () => {
@@ -1146,8 +1461,10 @@ describe("data rights: downloads and removing a tenant's details stay inside eac
 
     // A current tenant cannot have their details removed.
     await expect(
-      tenants.removeTenantDetails(ctx, a.ids.tenancies),
-    ).rejects.toBeInstanceOf(UserFacingError);
+      tenants.removeTenantDetails(ctx, a.ids.tenants),
+    ).rejects.toThrow(
+      "You can only remove the details of a tenant who has moved out.",
+    );
 
     const past = must<{ id: string }>(
       await a.client
@@ -1167,6 +1484,35 @@ describe("data rights: downloads and removing a tenant's details stay inside eac
         .single(),
       "insert past tenancy",
     ).id;
+    // Their tenant record (roadmap C2), with an address and notes.
+    const record = must<{ id: string }>(
+      await a.client
+        .from("tenants")
+        .insert({
+          organisation_id: a.orgId,
+          full_name: "Past Tenant A",
+          phone: "07700 900999",
+          email: "past-a@example.com",
+          address_line1: "9 Forwarding Road",
+          notes: "Prefers texts",
+        })
+        .select("id")
+        .single(),
+      "insert past tenant record",
+    ).id;
+    must(
+      await a.client
+        .from("tenancy_tenants")
+        .insert({
+          organisation_id: a.orgId,
+          tenancy_id: past,
+          tenant_id: record,
+          created_by: a.userId,
+        })
+        .select("id")
+        .single(),
+      "link past tenant record",
+    );
     const charge = must<{ id: string }>(
       await a.client
         .from("rent_charges")
@@ -1188,9 +1534,24 @@ describe("data rights: downloads and removing a tenant's details stay inside eac
       note: "Paid by Past Tenant A's mum",
     });
 
-    expect(await tenants.removeTenantDetails(ctx, past)).toMatchObject({
+    expect(await tenants.removeTenantDetails(ctx, record)).toMatchObject({
       alreadyRemoved: false,
     });
+
+    // The record is emptied and archived; the trigger cleared the tenancy.
+    const { data: emptied } = await admin
+      .from("tenants")
+      .select("full_name, phone, email, address_line1, notes, archived_at")
+      .eq("id", record)
+      .single();
+    expect(emptied).toMatchObject({
+      full_name: REMOVED_TENANT_NAME,
+      phone: null,
+      email: null,
+      address_line1: null,
+      notes: null,
+    });
+    expect(emptied?.archived_at).not.toBeNull();
 
     const { data: tenancy } = await admin
       .from("tenancies")
@@ -1212,12 +1573,16 @@ describe("data rights: downloads and removing a tenant's details stay inside eac
     expect(kept).toEqual([{ amount_pence: 40_000, note: null }]);
 
     // A second time changes nothing and says so.
-    expect(await tenants.removeTenantDetails(ctx, past)).toMatchObject({
+    expect(await tenants.removeTenantDetails(ctx, record)).toMatchObject({
       alreadyRemoved: true,
     });
+    // And they cannot be brought back or edited.
+    await expect(
+      tenants.setTenantArchived(ctx, record, false),
+    ).rejects.toBeInstanceOf(UserFacingError);
 
     // They cannot be brought back as a current tenant.
-    await expect(tenants.undoMoveTenantOut(ctx, past)).rejects.toBeInstanceOf(
+    await expect(tenancies.undoMoveTenantOut(ctx, past)).rejects.toBeInstanceOf(
       UserFacingError,
     );
 
@@ -1225,7 +1590,7 @@ describe("data rights: downloads and removing a tenant's details stay inside eac
       .from("audit_log")
       .select("changes")
       .eq("action", "tenant.personal_details_removed")
-      .eq("record_id", past);
+      .eq("record_id", record);
     expect(audit).toHaveLength(1);
     expect(JSON.stringify(audit)).not.toContain("Past Tenant A");
     expect(JSON.stringify(audit)).not.toContain("07700 900999");

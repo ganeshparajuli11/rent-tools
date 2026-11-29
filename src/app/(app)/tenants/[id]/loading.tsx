@@ -5,13 +5,18 @@ export default function TenantLoading() {
     <div
       aria-busy="true"
       aria-label="Loading tenant"
-      className="flex max-w-3xl flex-col gap-6"
+      className="flex max-w-5xl flex-col gap-6"
     >
       <Skeleton className="h-6 w-32" />
-      <Skeleton className="h-8 w-56" />
-      <Skeleton className="h-12 w-40" />
-      <Skeleton className="h-32 w-full rounded-xl" />
-      <Skeleton className="h-24 w-full rounded-xl" />
+      <div className="flex items-center gap-4">
+        <Skeleton className="size-16 rounded-full" />
+        <Skeleton className="h-8 w-56" />
+      </div>
+      <div className="grid gap-4 min-[420px]:grid-cols-2">
+        <Skeleton className="h-28 w-full rounded-2xl" />
+        <Skeleton className="h-28 w-full rounded-2xl" />
+      </div>
+      <Skeleton className="h-40 w-full rounded-[20px]" />
     </div>
   );
 }

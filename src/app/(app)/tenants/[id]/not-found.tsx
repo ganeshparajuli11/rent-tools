@@ -11,10 +11,10 @@ export default function TenantNotFound() {
         They may have been removed, or the link is wrong.
       </p>
       <Link
-        href="/homes"
+        href="/tenants"
         className={cn(buttonVariants({ size: "lg" }), "h-12 px-6 text-base")}
       >
-        Go to your homes
+        Go to your tenants
       </Link>
     </div>
   );

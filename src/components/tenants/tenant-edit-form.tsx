@@ -6,33 +6,32 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 
-import { updateTenantAction } from "@/app/(app)/tenants/actions";
+import { updateTenantAction } from "@/app/(app)/tenancies/actions";
 import { applyServerErrors } from "@/components/form-fields";
 import { Button } from "@/components/ui/button";
 import {
-  tenantSchema,
-  type TenantInput,
-  type TenantValues,
+  tenancySchema,
+  type TenancyInput,
+  type TenancyValues,
 } from "@/lib/validation/tenants";
 
-import {
-  TenantContactFields,
-  TenantDepositFields,
-  TenantRentFields,
-} from "./tenant-fields";
+import { TenantDepositFields, TenantRentFields } from "./tenant-fields";
 
-/** "Edit tenant": the same fields as the add flow, on one page. */
+/**
+ * "Edit rent and dates" of a tenancy: the rent and deposit steps of the add
+ * flow, on one page. Names and contact details are on the tenant record.
+ */
 export function TenantEditForm({
   tenantId,
   defaultValues,
 }: {
   tenantId: string;
-  defaultValues: TenantInput;
+  defaultValues: TenancyInput;
 }) {
   const router = useRouter();
   const [formError, setFormError] = useState<string | null>(null);
-  const form = useForm<TenantInput, unknown, TenantValues>({
-    resolver: zodResolver(tenantSchema),
+  const form = useForm<TenancyInput, unknown, TenancyValues>({
+    resolver: zodResolver(tenancySchema),
     defaultValues,
     mode: "onTouched",
   });
@@ -42,7 +41,7 @@ export function TenantEditForm({
     const result = await updateTenantAction(tenantId, form.getValues());
     if (result.ok) {
       toast.success("Changes saved");
-      router.push(`/tenants/${tenantId}`);
+      router.push(`/tenancies/${tenantId}`);
       return;
     }
     applyServerErrors(form, result.fieldErrors);
@@ -53,13 +52,6 @@ export function TenantEditForm({
 
   return (
     <form noValidate onSubmit={onSubmit} className="flex flex-col gap-10">
-      <section aria-labelledby="edit-who" className="flex flex-col gap-4">
-        <h2 id="edit-who" className="text-xl font-semibold">
-          Who is the tenant?
-        </h2>
-        <TenantContactFields form={form} />
-      </section>
-
       <section aria-labelledby="edit-rent" className="flex flex-col gap-4">
         <h2 id="edit-rent" className="text-xl font-semibold">
           Rent
@@ -101,7 +93,7 @@ export function TenantEditForm({
           size="lg"
           className="h-12 w-full px-8 text-base sm:w-auto"
           disabled={submitting}
-          onClick={() => router.push(`/tenants/${tenantId}`)}
+          onClick={() => router.push(`/tenancies/${tenantId}`)}
         >
           Cancel
         </Button>

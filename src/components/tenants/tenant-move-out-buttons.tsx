@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import {
   moveTenantOutAction,
   undoMoveTenantOutAction,
-} from "@/app/(app)/tenants/actions";
+} from "@/app/(app)/tenancies/actions";
 import { Button } from "@/components/ui/button";
 
 /**

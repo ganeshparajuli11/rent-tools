@@ -2545,3 +2545,78 @@ Needs a human:
 After pushing: `main` run 84 (this log, commit `017d441`) passed, and
 `next` was rebased onto it; pull request #10's run 85 (commit `834d267`)
 passed every check.
+
+## 2026-11-29
+
+### Start of run
+
+- Docs read: `ROADMAP.md`, `PRODUCT_SPEC.md` (tenants and tenancies, §5
+  roles, §6 workflow 3, §7 data model), `DESIGN_SYSTEM.md` (list, record
+  and form templates), `DECISIONS.md` (D-1, D-7, D-20),
+  `PENDING_MIGRATIONS.md`, README, AGENTS.md and the last days of this log.
+- Latest CI runs: `main` run 86 (commit `8484906`) and `next` run 87
+  (pull request #10, commit `4106da2`) both passed. No open "Daily build
+  blocked" issue; the `auto/*` branches are from earlier days and already
+  resolved. `next` already sits on top of `main`, so no rebase was needed
+  at the start.
+- No `add_repo` tool in this run; the repository was already cloned in the
+  session with push access, so that was used.
+- **Environment problem, fourteenth day:** `pnpm install --frozen-lockfile`
+  fails here (`registry.npmjs.org` does not resolve). So the Next.js guides
+  in `node_modules/next/dist/docs/` could not be read (today's code uses
+  only Next.js patterns already in the repository: server components,
+  `PageProps`, server actions, `revalidatePath`, `notFound`, `redirect`),
+  and every Step 5 check runs in GitHub Actions on pull request #10.
+
+### Plan
+
+Today: **C2 (L), Tenants as records**, only (a large item). No decision
+blocks it; it follows D-1 (`tenancy_tenants` with a lead tenant; the app
+adds one tenant per tenancy for now) and D-7 (tenants are
+organisation-wide records).
+
+- Scope:
+  - Migration `20261129030000_tenant_records.sql`: `tenants` (full name,
+    email, phone, address, notes, `archived_at`, `details_removed_at`) and
+    `tenancy_tenants` (tenancy ↔ tenant, `is_lead`, at most one lead per
+    tenancy). Composite foreign keys keep both inside one organisation.
+    RLS in the same file: members read; managers and above add and change
+    tenants and add links; only owners delete (the app archives). Copy
+    step: one tenant record per name + email + phone in each organisation
+    from the tenants typed on tenancies (removed details are never
+    merged), each tenancy linked to its record as lead tenant. The old
+    `tenancies.tenant_*` columns stay; a trigger keeps them equal to the
+    lead tenant's record, so rent, Today, search and the CSV download keep
+    working unchanged until the clean-up item.
+  - Server: new `src/server/tenants.ts` for tenant records (list, record
+    with tenancy history, picker options, create, update, archive and
+    restore, remove personal details); the existing tenancy functions move
+    to `src/server/tenancies.ts`. Adding a tenant to a home picks an
+    existing tenant or creates one, then links them as lead tenant.
+    Editing a tenancy changes rent, dates and deposit only; contact
+    details are edited on the tenant record. "Remove personal details"
+    now works on the tenant record (all their tenancies must have ended).
+  - Pages: `/tenants` (Current / Archived, table on desktop, cards on
+    phones, pagination, empty state), `/tenants/new`, `/tenants/[id]`
+    (header, stat cards, tenancy history with DD/MM/YYYY dates, contact,
+    notes, archive with Undo, remove details), `/tenants/[id]/edit`. The
+    tenancy page moves to `/tenancies/[id]` (and `/tenancies/[id]/edit`);
+    an old `/tenants/<tenancy id>` link redirects there. Tenants turns on
+    in the menu and in **+ New**.
+- Files: new migration; `database.types.ts`;
+  `src/lib/validation/tenant-records.ts` (+ test); `src/lib/tenants.ts`
+  (+ test); `src/lib/validation/tenants.ts` (+ test); `src/server/tenants.ts`,
+  `src/server/tenancies.ts`; `src/app/(app)/tenants/**`,
+  `src/app/(app)/tenancies/**`; `src/components/tenants/**`; links in
+  rent, homes, Today and search; `src/lib/nav.ts`, `new-menu.tsx`; the
+  guard test; `tests/rls/tenants.test.ts`; e2e specs; README.
+- Migration: yes, so it goes to **`next`** (pull request #10), after B2–C1.
+- Tests: schema and helper unit tests; guard entries for every new data
+  function; RLS tests for two organisations and every role (read, add,
+  change, delete, link; no cross-organisation links; the trigger keeps the
+  tenancy columns in step); e2e at 375, 768 and 1440px.
+- Risks: adding a tenant to a home is three writes without a transaction
+  (tenant record, tenancy, link); if the link fails the tenancy still
+  shows its tenant by name and the error is logged. The copy merges
+  tenants only when name, email and phone all match. Every check runs only
+  in CI today.

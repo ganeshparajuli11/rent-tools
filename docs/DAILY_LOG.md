@@ -2620,3 +2620,156 @@ organisation-wide records).
   shows its tenant by name and the error is logged. The copy merges
   tenants only when name, email and phone all match. Every check runs only
   in CI today.
+
+### Result
+
+| Task                       | Status                             | Branch          |
+| -------------------------- | ---------------------------------- | --------------- |
+| C2 (L): Tenants as records | Done (needs its migration applied) | `next` (PR #10) |
+| C3: Tenancies page         | Not started (C2 was large)         | none            |
+
+What C2 added:
+
+- **Migration** `20261129030000_tenant_records.sql`: `tenants` (full name,
+  email, phone, address, notes, `archived_at`, `details_removed_at`) and
+  `tenancy_tenants` (tenancy ↔ tenant, `is_lead`, one lead per tenancy,
+  `created_by`). Composite foreign keys keep links inside one
+  organisation. RLS in the same file: members read; managers and above add
+  and change tenants and add links; only owners delete records or remove
+  links; links cannot be updated. The copy step makes one tenant record per
+  name + email + phone in each organisation (removed details never merged,
+  kept archived) and links every tenancy to its record as lead tenant. Two
+  triggers (run as the person making the change, so RLS applies) keep
+  `tenancies.tenant_name`, `tenant_phone` and `tenant_email` equal to the
+  lead tenant's record; the old columns stay.
+- **Server:** new `src/server/tenants.ts` (`listTenants`, `getTenantRecord`,
+  `listTenantOptions`, `createTenantRecord`, `updateTenantRecord`,
+  `setTenantArchived`, `removeTenantDetails`); the tenancy functions moved
+  to `src/server/tenancies.ts` (`getTenancy`, `findTenancyId`,
+  `createTenant` now picks an existing tenant or makes a record and links
+  it, `updateTenant` changes rent, dates and deposit only). Every write
+  starts with `requireRole` (manager; owner for removing details) and writes
+  `audit_log` with record ids and field names only.
+- **Pages:** `/tenants` (Current / Archived, table on desktop, cards on
+  phones, pagination, empty state), `/tenants/new`, `/tenants/[id]` (header
+  with status pill, stat cards, tenancy history with DD/MM/YYYY dates,
+  contact, notes, archive with Undo once moved out, remove details for
+  owners), `/tenants/[id]/edit`, plus loading, error and not-found pages.
+  The tenancy page moved to `/tenancies/[id]` (Tenant card linking to the
+  person; "Edit rent and dates"); old `/tenants/<tenancy id>` links
+  redirect. **Add a tenant** on a home offers "a new tenant" or "choose them
+  from the list" (also `?tenant=<id>`). Tenants is in the menu, the More
+  sheet and **+ New**. New shared `SelectField` and `TenancyStatusPill`;
+  `optionalEmailSchema` and `optionalPostcodeSchema` moved to
+  `validation/common.ts` for owners and tenants. Links in rent, homes,
+  Today and search now go to `/tenancies/`.
+- **Tests:** unit tests for the tenant record schema, the new tenancy
+  schemas and `lib/tenants.ts`; guard entries for every new data function
+  and two new guards (tenant audit rows hold no names or contact details;
+  removing details is owners only and needs every tenancy ended);
+  `tests/rls/tenants.test.ts` (two organisations, every role: read, add,
+  change, delete, links, one lead, no cross-organisation links, no spoofed
+  `created_by`, the trigger, archive rules, removing details); the
+  isolation test now covers `tenants` and `tenancy_tenants` and the
+  data-rights cases use tenant records; `e2e/tenant-records.spec.ts` at
+  375, 768 and 1440px with screenshots (`test-results/screens/tenant*-*.png`,
+  `tenancy-*.png`); `tenants.spec.ts` and `data-rights.spec.ts` updated.
+- `scripts/seed-demo.mjs` makes a tenant record and link for each demo
+  tenant; README updated.
+
+Checks (GitHub Actions on pull request #10, run 89, commit `ad4adf2`):
+
+| Check                              | Result                    |
+| ---------------------------------- | ------------------------- |
+| `pnpm install --frozen-lockfile`   | Passed (GitHub Actions)   |
+| `pnpm typecheck`                   | Passed (run 89)           |
+| `pnpm lint`                        | Passed (run 89)           |
+| `pnpm format:check`                | Passed (run 89)           |
+| `pnpm test`                        | Passed (run 89)           |
+| `SKIP_ENV_VALIDATION=1 pnpm build` | Passed (run 89)           |
+| `pnpm audit --audit-level=high`    | Passed (run 89)           |
+| `pnpm test:rls`                    | Not run here, run locally |
+| `pnpm test:e2e`                    | Not run here, run locally |
+
+Local stand-ins before pushing:
+
+- **The migration was applied for real** to a local PostgreSQL 16 with a
+  small stand-in for Supabase's `auth` and `storage` schemas: every
+  migration in order on an empty database (clean), and again with sample
+  rows so the copy step ran (the same person typed with different case and
+  spaces became one record; two removed-details tenancies stayed two
+  archived records; the other organisation's tenant stayed separate).
+  Then as each role with `set role authenticated`: staff could read but not
+  add or change; a manager could add, change and link, and changing a
+  record updated both tenancies through the trigger; a second lead, a
+  spoofed `created_by` and a cross-organisation link were refused; managers
+  could not delete links or records; another organisation saw and changed
+  nothing; signed-out had no access; the owner could delete.
+- Unit tests and the guard test ran under `tsx` with Zod 4 (`zod/v4`) and a
+  small Vitest stand-in (all new ones passed). Prettier 3.8 ran on every
+  changed file except `database.types.ts`.
+
+Security review of today's diff:
+
+- No secrets, keys, tokens or `.env` files (searched for `sb_secret_`,
+  `service_role`, JWT-shaped strings, API keys and private keys; the hits
+  are the migration's `grant ... to service_role` and env variable names in
+  test skip messages). No new `NEXT_PUBLIC_` variable; no service-role
+  client in app code (the seed script and tests use it for set-up only).
+- Every new server action validates with a shared Zod schema and goes
+  through `runAction` (session, rate limit, the person's own client); each
+  data function derives the organisation on the server, starts with
+  `requireRole` and writes `audit_log` without names or contact details.
+  A tenant id from the browser is only used inside the organisation found
+  on the server, and the composite foreign keys refuse a cross-organisation
+  link.
+- The new migration enables RLS on both new tables with explicit per-role
+  policies and resets the grants (anon gets nothing). The trigger functions
+  are not security definer, have a fixed `search_path` and no execute grant
+  to `anon`. No existing policy, auth check, rate limit or security header
+  was weakened or removed. No raw SQL from input, no
+  `dangerouslySetInnerHTML`; error messages are fixed plain words.
+
+Pending migrations: **new** `20261129030000_tenant_records.sql` on `next`
+(added to `PENDING_MIGRATIONS.md`). B2, B3, B4 and C1 on `next` and the
+four from 16 to 19 November are still waiting.
+
+Decisions made without asking:
+
+- Only C2 today (large item).
+- Tenant records are merged in the copy only when name, email and phone
+  all match (ignoring case and spaces); removed-details tenancies are never
+  merged. A merged record takes the newest tenancy's spelling, and the
+  older tenancies' copies are set to match.
+- The old tenant columns on `tenancies` are kept in step by triggers, so
+  rent, Today, search and the CSV download did not need to change today.
+- Tenancy pages moved to `/tenancies/[id]` (the Tenancies list itself is
+  C3); `/tenants/[id]` is now the person. Old links redirect.
+- Removing personal details works on the person: owners only, once every
+  tenancy has ended; it also clears address and notes, and archives the
+  record. A tenant can only be archived once they have moved out.
+- New question **D-21** in `DECISIONS.md`, with these as the provisional
+  answer.
+- No new dependencies.
+
+Needs a human:
+
+- **Apply the migrations, then merge pull request #10 straight away.**
+  `pnpm db:push` applies the older four, then B2, B3, B4, C1 and C2 in
+  order.
+- **Run `pnpm test:rls` and `pnpm test:e2e` locally** after applying. New:
+  `tests/rls/tenants.test.ts`, `e2e/tenant-records.spec.ts`.
+- **Try by hand:** existing tenants show under **Tenants** with their
+  tenancies; add a tenant to a room by choosing them from the list; edit a
+  tenant and see the new name on the rent page; archive a moved-out tenant
+  with Undo; as owner, remove a past tenant's details; as staff, look only.
+- **Allow the daily run's cloud environment to reach `registry.npmjs.org`**
+  (fourteenth day).
+- **Vercel previews of `next` still fail**: add
+  `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to
+  the **Preview** environment in Vercel (dev Supabase project).
+- From earlier days (unchanged): Supabase email limit / custom SMTP;
+  Supabase reset template and redirect URL; remove `ENABLE_TEST_LOGIN` from
+  Vercel; delete the merged `auto/*` and probe branches; legal check on
+  "remove personal details"; "Remove photo" hard-deletes; Resend and
+  `CRON_SECRET`; Dependabot pull requests.

@@ -91,7 +91,7 @@ migration is applied.
       `owner_leases` gains `owner_id` (keeps the rent paid to the owner).
       Owners list and record page (linked homes, rent you pay them); link and
       unlink owners on the home page. → `next`.
-- [ ] **C2 (L): Tenants as records.** Migration: `tenants` (full name, email,
+- [x] **C2 (L): Tenants as records.** _(on next)_ Migration: `tenants` (full name, email,
       phone, address, notes, archived) and `tenancy_tenants` (D-1, lead
       tenant flag); copy tenant details from `tenancies` into records and
       link them; keep old columns until a later clean-up migration. Tenants

@@ -536,6 +536,31 @@ async function main() {
       );
       counts.tenants += 1;
 
+      // The tenant record (roadmap C2), linked as the lead tenant.
+      const record = check(
+        await db
+          .from("tenants")
+          .insert({
+            organisation_id: org,
+            full_name: tenant.name,
+            phone: tenant.phone ?? null,
+            email: tenant.email ?? null,
+          })
+          .select("id")
+          .single(),
+        `adding the tenant record for ${tenant.name}`,
+      );
+      check(
+        await db.from("tenancy_tenants").insert({
+          organisation_id: org,
+          tenancy_id: tenancy.id,
+          tenant_id: record.id,
+          is_lead: true,
+          created_by: null,
+        }),
+        `linking ${tenant.name} to their tenancy`,
+      );
+
       const months = chargeMonths(startDate, endDate);
       const charges = check(
         await db

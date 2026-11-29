@@ -23,7 +23,7 @@ import { type Ctx, requireRole } from "@/server/context";
 import * as homes from "@/server/homes";
 import * as rent from "@/server/rent";
 import * as settings from "@/server/settings";
-import * as tenants from "@/server/tenants";
+import * as tenancies from "@/server/tenancies";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -326,7 +326,7 @@ describe("roles: homes, tenants and rent charges (managers and above)", () => {
       message,
     );
     await expect(homes.addRoom(ctx, homeId)).rejects.toThrow(message);
-    await expect(tenants.moveTenantOut(ctx, tenancyId)).rejects.toThrow(
+    await expect(tenancies.moveTenantOut(ctx, tenancyId)).rejects.toThrow(
       message,
     );
 

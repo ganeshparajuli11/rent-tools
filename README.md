@@ -121,7 +121,7 @@ GitHub Actions.
 ├── src/
 │   ├── app/
 │   │   ├── (auth)/           Sign in (email → code), auth server actions
-│   │   ├── (app)/            Logged-in area: /dashboard, /homes, /tenants, /rent (needs a session)
+│   │   ├── (app)/            Logged-in area: /dashboard, /homes, /owners, /tenants, /tenancies, /rent (needs a session)
 │   │   ├── api/cron/         Daily cron routes (secret header, no session)
 │   │   ├── auth/confirm/     Handles the sign-in link from the email
 │   │   ├── layout.tsx        Root layout (fonts, toaster)
@@ -144,7 +144,8 @@ GitHub Actions.
 │   │   ├── auth.ts           getCurrentUser() / requireUser()
 │   │   ├── run-action.ts     Wrapper every server action uses (session, rate limit)
 │   │   ├── homes.ts          Homes and rooms: reads and writes
-│   │   ├── tenants.ts        Tenants: reads and writes
+│   │   ├── tenants.ts        Tenant records (people): reads and writes
+│   │   ├── tenancies.ts      Tenancies: add a tenant to a home, rent, move out
 │   │   ├── rent.ts           Rent: a month's rent, payments
 │   │   ├── rent-charges.ts   Makes rent charges (with a tenant, and daily)
 │   │   ├── dashboard.ts      Dashboard data
@@ -215,9 +216,27 @@ GitHub Actions.
 
 ## Tenants
 
+- **Tenants** (`/tenants`) are the people who rent your homes and rooms: a
+  record each (`tenants`: full name, and optionally email, phone, address
+  and notes), kept once per organisation and reused across tenancies.
+  Their page (`/tenants/[id]`) lists every tenancy they have had.
+- **Tenancies** (`/tenancies/[id]`) are a tenant living in a home or a room
+  (`tenancies`: rent, due day, move-in and move-out dates, deposit).
+  `tenancy_tenants` says who is on each tenancy: one lead tenant for now
+  (joint tenants later). The old `tenancies.tenant_name`, `tenant_phone`
+  and `tenant_email` columns stay until a clean-up; a database trigger keeps
+  them equal to the lead tenant's record. Old `/tenants/<tenancy id>` links
+  redirect to the tenancy.
 - A tenant is added from a room (or from a home let as a whole) in three
-  short steps: who they are, their rent and move-in date, and an optional
-  deposit.
+  short steps: who they are (a new person, or someone already in your
+  tenants list), their rent and move-in date, and an optional deposit. A
+  tenant can also be added on their own from **Tenants** and put in a home
+  later. "Edit rent and dates" on a tenancy changes the rent, due day,
+  move-in date and deposit; names and contact details are changed on the
+  tenant's own page.
+- Tenants are archived (with Undo), never deleted by the app, and only once
+  they have moved out. Managers and above add, change and archive tenants;
+  staff can look.
 - A room, or a home let as a whole, has one current tenant at a time. A
   tenant is current while `tenancies.end_date` is empty.
 - "Tenant moved out" sets `end_date` and frees the room. It can be undone from
@@ -345,9 +364,10 @@ Owners can download their data and remove a past tenant's personal details.
   (starting with `=`, `+`, `-` or `@`) are written as text. A problem sends
   the person back to Settings with a plain message.
 - **Removing a tenant's details** (tenant page, "Their personal details"):
-  for a tenant who has moved out, an owner can remove their name (it becomes
-  "Former tenant (details removed)"), phone number, email address and any
-  notes on their payments. Rent charges and payment amounts stay, so totals
+  for a tenant whose tenancies have all ended, an owner can remove their
+  name (it becomes "Former tenant (details removed)"), phone number, email
+  address, address, notes and any notes on their payments; the record is
+  archived and the copies on their tenancies are cleared too. Rent charges and payment amounts stay, so totals
   do not change. It cannot be undone, so it is the one place in the app
   that asks first: on the page, not in a pop-up. Written to `audit_log`
   (`tenant.personal_details_removed`, which kinds of detail, never the

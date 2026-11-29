@@ -174,12 +174,17 @@ const DATA_FUNCTION_ROLES: Record<string, Role> = {
   "owners.setOwnerArchived": "manager",
   "owners.linkOwner": "manager",
   "owners.unlinkOwner": "manager",
-  // Tenants: managers and above. Removing a past tenant's details cannot
-  // be undone: owners only.
-  "tenants.createTenant": "manager",
-  "tenants.updateTenant": "manager",
-  "tenants.moveTenantOut": "manager",
-  "tenants.undoMoveTenantOut": "manager",
+  // Tenancies (adding a tenant to a home, rent and dates, moving out):
+  // managers and above.
+  "tenancies.createTenant": "manager",
+  "tenancies.updateTenant": "manager",
+  "tenancies.moveTenantOut": "manager",
+  "tenancies.undoMoveTenantOut": "manager",
+  // Tenant records: managers and above. Removing a past tenant's details
+  // cannot be undone: owners only.
+  "tenants.createTenantRecord": "manager",
+  "tenants.updateTenantRecord": "manager",
+  "tenants.setTenantArchived": "manager",
   "tenants.removeTenantDetails": "owner",
   // Rent payments are operational: every role, staff included.
   "rent.recordPayment": "staff",
@@ -224,6 +229,7 @@ describe("server actions", () => {
         "app/(app)/search/actions.ts",
         "app/(app)/settings/actions.ts",
         "app/(app)/settings/members/actions.ts",
+        "app/(app)/tenancies/actions.ts",
         "app/(app)/tenants/actions.ts",
         "app/(setup)/setup/actions.ts",
       ]),
@@ -437,6 +443,38 @@ describe("server actions", () => {
       expect(block).toMatch(/owner: leaseFacts\(/);
       expect(block).not.toMatch(/owner: (before|values)\.owner\b/);
     }
+  });
+
+  it("tenant audit rows never hold names or contact details", () => {
+    const blocks = (text: string) =>
+      [...text.matchAll(/writeAudit\(ctx, \{[\s\S]*?\n\s*\}\);/g)].map(
+        (match) => match[0],
+      );
+    const tenantBlocks = [
+      ...blocks(byPath.get("server/tenants.ts")!.text),
+      ...blocks(byPath.get("server/tenancies.ts")!.text),
+    ];
+    expect(tenantBlocks.length).toBeGreaterThanOrEqual(9);
+    for (const block of tenantBlocks) {
+      expect(block).not.toMatch(
+        /full_?name|tenant_name|email|phone|notes|\.name\b|values\.tenant\b|person\./i,
+      );
+    }
+    // The fields list is made from field names only.
+    expect(
+      functionBody(byPath.get("lib/tenants.ts")!.text, "filledTenantFields"),
+    ).toMatch(/\.map\(\(\[key\]\) => key\)/);
+  });
+
+  it("removing a tenant's details is owners only and needs every tenancy ended", () => {
+    const body =
+      functionBody(
+        byPath.get("server/tenants.ts")!.text,
+        "removeTenantDetails",
+      ) ?? "";
+    expect(body).toMatch(/requireRole\(ctx, "owner"\)/);
+    expect(body).toMatch(/tenancy\.end_date === null/);
+    expect(body).toMatch(/full_name: REMOVED_TENANT_NAME/);
   });
 
   it("the sign-in actions are the known ones, rate limited and validated", () => {

@@ -1,11 +1,13 @@
 import "server-only";
 
 import { laterDate, todayInLondon } from "@/lib/dates";
-import {
-  hasRemovedDetails,
-  REMOVED_TENANT_NAME,
-} from "@/lib/validation/data-rights";
-import type { TenantPlace, TenantValues } from "@/lib/validation/tenants";
+import { filledTenantFields } from "@/lib/tenants";
+import { REMOVED_TENANT_NAME } from "@/lib/validation/data-rights";
+import type {
+  TenancyValues,
+  TenantPlace,
+  TenantValues,
+} from "@/lib/validation/tenants";
 
 import {
   type Ctx,
@@ -18,7 +20,12 @@ import {
 import { ensureRentCharges, type TenancyForCharges } from "./rent-charges";
 
 /**
- * Tenants (database: tenancies).
+ * Tenancies: a tenant living in a home or a room (database: tenancies, and
+ * tenancy_tenants for who is on it). The people themselves are tenant
+ * records (src/server/tenants.ts, roadmap C2); each tenancy has one lead
+ * tenant. tenancies.tenant_name, tenant_phone and tenant_email are kept
+ * equal to the lead tenant's record by a database trigger until a later
+ * clean-up, so the rent page, Today, search and downloads still read them.
  *
  * A tenant is "current" while end_date is empty. A room, or a home let as a
  * whole, has at most one current tenant. This is checked here and, once the
@@ -40,16 +47,28 @@ import { ensureRentCharges, type TenancyForCharges } from "./rent-charges";
  * addresses, so a tenant's personal data lives in one place only.
  */
 
+const TENANT_NOT_AVAILABLE =
+  "We could not find that tenant in your list. Choose another, or add them as a new tenant.";
+
 const ROOM_TAKEN = "This room already has a tenant.";
 const HOME_TAKEN = "This home already has a tenant.";
 const UNIQUE_VIOLATION = "23505";
 
-export type TenantDetail = {
+export type TenancyTenant = {
+  id: string;
+  name: string;
+  detailsRemoved: boolean;
+};
+
+export type TenancyDetail = {
   id: string;
   organisationId: string;
+  /** The lead tenant's name, phone and email. */
   name: string;
   phone: string | null;
   email: string | null;
+  /** The lead tenant's record (null only if the link is missing). */
+  tenant: TenancyTenant | null;
   rentPence: number;
   dueDay: number;
   depositPence: number;
@@ -90,17 +109,17 @@ async function makeRentCharges(ctx: Ctx, tenancy: TenancyForCharges) {
 // Reads
 // ---------------------------------------------------------------------------
 
-export async function getTenant(
+export async function getTenancy(
   ctx: Ctx,
   id: string,
-): Promise<TenantDetail | null> {
+): Promise<TenancyDetail | null> {
   const organisationId = await getOrganisationId(ctx);
 
-  // One query: the tenancy with its home and (if any) room.
+  // One query: the tenancy with its home, room (if any) and lead tenant.
   const { data, error } = await ctx.supabase
     .from("tenancies")
     .select(
-      "id, tenant_name, tenant_phone, tenant_email, rent_pence, due_day, deposit_pence, start_date, end_date, properties(id, name), rooms(id, name)",
+      "id, tenant_name, tenant_phone, tenant_email, rent_pence, due_day, deposit_pence, start_date, end_date, properties(id, name), rooms(id, name), tenancy_tenants(is_lead, tenants(id, full_name, details_removed_at))",
     )
     .eq("id", id)
     .eq("organisation_id", organisationId)
@@ -109,12 +128,21 @@ export async function getTenant(
   if (error) throw error;
   if (!data || !data.properties) return null;
 
+  const lead = data.tenancy_tenants.find((link) => link.is_lead)?.tenants;
+
   return {
     id: data.id,
     organisationId,
-    name: data.tenant_name,
+    name: lead?.full_name ?? data.tenant_name,
     phone: data.tenant_phone,
     email: data.tenant_email,
+    tenant: lead
+      ? {
+          id: lead.id,
+          name: lead.full_name,
+          detailsRemoved: lead.details_removed_at !== null,
+        }
+      : null,
     rentPence: data.rent_pence,
     dueDay: data.due_day,
     depositPence: data.deposit_pence,
@@ -123,6 +151,22 @@ export async function getTenant(
     home: { id: data.properties.id, name: data.properties.name },
     room: data.rooms ? { id: data.rooms.id, name: data.rooms.name } : null,
   };
+}
+
+/** Old `/tenants/<tenancy id>` links: the tenancy's id, if it is one. */
+export async function findTenancyId(
+  ctx: Ctx,
+  id: string,
+): Promise<string | null> {
+  const organisationId = await getOrganisationId(ctx);
+  const { data, error } = await ctx.supabase
+    .from("tenancies")
+    .select("id")
+    .eq("id", id)
+    .eq("organisation_id", organisationId)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.id ?? null;
 }
 
 /** True when the room (or the whole home, for roomId null) has a current tenant. */
@@ -198,15 +242,18 @@ export async function createTenant(
     if (current.length > 0) throw new UserFacingError(HOME_TAKEN);
   }
 
+  // The person: someone already in the tenants list, or a new record.
+  const person = await tenantForTenancy(ctx, organisationId, values.tenant);
+
   const { data: tenancy, error: insertError } = await ctx.supabase
     .from("tenancies")
     .insert({
       organisation_id: organisationId,
       property_id: place.homeId,
       room_id: place.roomId,
-      tenant_name: values.name,
-      tenant_phone: values.phone,
-      tenant_email: values.email,
+      tenant_name: person.name,
+      tenant_phone: person.phone,
+      tenant_email: person.email,
       rent_pence: values.rentPence,
       due_day: values.dueDay,
       deposit_pence: values.depositPence,
@@ -222,7 +269,26 @@ export async function createTenant(
     throw insertError;
   }
 
+  // They are the lead tenant (D-1). If this fails the tenancy is still
+  // saved and shows their name; the problem is logged.
+  const { error: linkError } = await ctx.supabase
+    .from("tenancy_tenants")
+    .insert({
+      organisation_id: organisationId,
+      tenancy_id: tenancy.id,
+      tenant_id: person.id,
+      is_lead: true,
+      created_by: ctx.userId,
+    });
+  if (linkError) {
+    console.error("[tenants] linking the tenant record failed", {
+      code: linkError.code,
+    });
+  }
+
   // Rent from the month they moved in to this month.
+  const newTenantRecord = values.tenant.kind === "new";
+  const tenantId = person.id;
   await makeRentCharges(ctx, {
     id: tenancy.id,
     organisation_id: organisationId,
@@ -241,6 +307,8 @@ export async function createTenant(
       after: {
         propertyId: place.homeId,
         roomId: place.roomId,
+        tenantId,
+        newTenantRecord,
         rentPence: values.rentPence,
         dueDay: values.dueDay,
         depositPence: values.depositPence,
@@ -252,13 +320,21 @@ export async function createTenant(
   return { id: tenancy.id };
 }
 
-export async function updateTenant(ctx: Ctx, id: string, values: TenantValues) {
+/**
+ * "Edit tenancy": rent, due day, move-in date and deposit. The tenant's
+ * name and contact details are changed on their record instead.
+ */
+export async function updateTenant(
+  ctx: Ctx,
+  id: string,
+  values: TenancyValues,
+) {
   const { organisationId } = await requireRole(ctx, "manager");
 
   const { data: before, error: readError } = await ctx.supabase
     .from("tenancies")
     .select(
-      "property_id, tenant_name, tenant_phone, tenant_email, rent_pence, due_day, deposit_pence, start_date, end_date",
+      "property_id, rent_pence, due_day, deposit_pence, start_date, end_date",
     )
     .eq("id", id)
     .eq("organisation_id", organisationId)
@@ -277,9 +353,6 @@ export async function updateTenant(ctx: Ctx, id: string, values: TenantValues) {
   const { data: updated, error } = await ctx.supabase
     .from("tenancies")
     .update({
-      tenant_name: values.name,
-      tenant_phone: values.phone,
-      tenant_email: values.email,
       rent_pence: values.rentPence,
       due_day: values.dueDay,
       deposit_pence: values.depositPence,
@@ -301,12 +374,6 @@ export async function updateTenant(ctx: Ctx, id: string, values: TenantValues) {
     end_date: before.end_date,
   });
 
-  const contactChanged = [
-    before.tenant_name !== values.name ? "name" : null,
-    before.tenant_phone !== values.phone ? "phone" : null,
-    before.tenant_email !== values.email ? "email" : null,
-  ].filter((field): field is string => field !== null);
-
   await writeAudit(ctx, {
     organisationId,
     action: "tenant.updated",
@@ -325,7 +392,6 @@ export async function updateTenant(ctx: Ctx, id: string, values: TenantValues) {
         depositPence: values.depositPence,
         startDate: values.startDate,
       },
-      contactChanged,
     },
   });
 
@@ -380,7 +446,7 @@ export async function undoMoveTenantOut(ctx: Ctx, id: string) {
   const { data: before, error: readError } = await ctx.supabase
     .from("tenancies")
     .select(
-      "tenant_name, property_id, room_id, rent_pence, due_day, start_date, end_date",
+      "tenant_name, property_id, room_id, rent_pence, due_day, start_date, end_date, tenancy_tenants(is_lead, tenants(archived_at))",
     )
     .eq("id", id)
     .eq("organisation_id", organisationId)
@@ -394,6 +460,12 @@ export async function undoMoveTenantOut(ctx: Ctx, id: string) {
   if (before.tenant_name === REMOVED_TENANT_NAME) {
     throw new UserFacingError(
       "Their details have been removed, so they cannot move back in. Add them as a new tenant instead.",
+    );
+  }
+  const lead = before.tenancy_tenants.find((link) => link.is_lead)?.tenants;
+  if (lead && lead.archived_at !== null) {
+    throw new UserFacingError(
+      "Their tenant record is archived. Bring them back on their page first.",
     );
   }
 
@@ -448,104 +520,80 @@ export async function undoMoveTenantOut(ctx: Ctx, id: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Data rights: removing a past tenant's personal details
+// Helpers (not called by actions directly)
 // ---------------------------------------------------------------------------
 
+type PersonForTenancy = {
+  id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+};
+
 /**
- * Removes a past tenant's personal details: their name (replaced by
- * REMOVED_TENANT_NAME), phone number, email address, and any notes on
- * their payments. Rent charges and payment amounts are kept, because the
- * landlord needs them for their accounts; without a name they no longer
- * say who the person was.
- *
- * Only owners can do this, and only for a tenant who has moved out. It
- * cannot be undone, which is why the browser must confirm it first (see
- * removeTenantDetailsSchema). The audit log never held these details (see
- * the top of this file), so there is nothing to remove there.
+ * The tenant record for a new tenancy: an existing one (current, with
+ * details, in this organisation), or a new record made from the typed
+ * details. Writes the audit_log row for a new record.
  */
-export async function removeTenantDetails(
+async function tenantForTenancy(
   ctx: Ctx,
-  id: string,
-): Promise<{ homeId: string; alreadyRemoved: boolean }> {
-  const { organisationId } = await requireRole(ctx, "owner");
-
-  const { data: before, error: readError } = await ctx.supabase
-    .from("tenancies")
-    .select("property_id, tenant_name, tenant_phone, tenant_email, end_date")
-    .eq("id", id)
-    .eq("organisation_id", organisationId)
-    .maybeSingle();
-  if (readError) throw readError;
-  if (!before) throw new UserFacingError(NOT_FOUND);
-  if (before.end_date === null) {
-    throw new UserFacingError(
-      "You can only remove the details of a tenant who has moved out. Mark them as moved out first.",
-    );
-  }
-
-  // Payment notes first: if this fails, nothing has been changed yet.
-  const { data: charges, error: chargesError } = await ctx.supabase
-    .from("rent_charges")
-    .select("id")
-    .eq("tenancy_id", id)
-    .eq("organisation_id", organisationId);
-  if (chargesError) throw chargesError;
-
-  let paymentNotesCleared = 0;
-  const chargeIds = charges.map((charge) => charge.id);
-  // In batches, so a tenant of many years never makes an over-long request.
-  for (let i = 0; i < chargeIds.length; i += 200) {
-    const { data: cleared, error: notesError } = await ctx.supabase
-      .from("payments")
-      .update({ note: null })
+  organisationId: string,
+  tenant: TenantValues["tenant"],
+): Promise<PersonForTenancy> {
+  if (tenant.kind === "existing") {
+    const { data, error } = await ctx.supabase
+      .from("tenants")
+      .select("id, full_name, phone, email, archived_at, details_removed_at")
+      .eq("id", tenant.id)
       .eq("organisation_id", organisationId)
-      .in("rent_charge_id", chargeIds.slice(i, i + 200))
-      .not("note", "is", null)
-      .select("id");
-    if (notesError) throw notesError;
-    paymentNotesCleared += cleared.length;
+      .maybeSingle();
+    if (error) throw error;
+    if (!data || data.details_removed_at !== null) {
+      throw new UserFacingError(TENANT_NOT_AVAILABLE);
+    }
+    if (data.archived_at !== null) {
+      throw new UserFacingError(
+        "This tenant is archived. Bring them back on their page first.",
+      );
+    }
+    return {
+      id: data.id,
+      name: data.full_name,
+      phone: data.phone,
+      email: data.email,
+    };
   }
 
-  const alreadyRemoved =
-    paymentNotesCleared === 0 &&
-    hasRemovedDetails({
-      name: before.tenant_name,
-      phone: before.tenant_phone,
-      email: before.tenant_email,
-    });
-  if (alreadyRemoved) {
-    return { homeId: before.property_id, alreadyRemoved: true };
-  }
-
-  const { data: updated, error } = await ctx.supabase
-    .from("tenancies")
-    .update({
-      tenant_name: REMOVED_TENANT_NAME,
-      tenant_phone: null,
-      tenant_email: null,
+  const { data, error } = await ctx.supabase
+    .from("tenants")
+    .insert({
+      organisation_id: organisationId,
+      full_name: tenant.name,
+      phone: tenant.phone,
+      email: tenant.email,
     })
-    .eq("id", id)
-    .eq("organisation_id", organisationId)
-    .not("end_date", "is", null)
-    .select("id");
+    .select("id")
+    .single();
   if (error) throw error;
-  if (!updated.length) throw new UserFacingError(NOT_FOUND);
 
-  // Which kinds of detail were removed, never the details themselves.
+  // Which fields were filled in, never what they say.
+  const fields = filledTenantFields({
+    fullName: tenant.name,
+    phone: tenant.phone,
+    email: tenant.email,
+  });
   await writeAudit(ctx, {
     organisationId,
-    action: "tenant.personal_details_removed",
-    table: "tenancies",
-    recordId: id,
-    changes: {
-      removed: {
-        name: before.tenant_name !== REMOVED_TENANT_NAME,
-        phone: before.tenant_phone !== null,
-        email: before.tenant_email !== null,
-        paymentNotes: paymentNotesCleared,
-      },
-    },
+    action: "tenant_record.created",
+    table: "tenants",
+    recordId: data.id,
+    changes: { after: { fields } },
   });
 
-  return { homeId: before.property_id, alreadyRemoved: false };
+  return {
+    id: data.id,
+    name: tenant.name,
+    phone: tenant.phone,
+    email: tenant.email,
+  };
 }

@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { tenantPlaceSchema, tenantSchema, type TenantInput } from "./tenants";
+import {
+  tenancySchema,
+  tenantPlaceSchema,
+  tenantSchema,
+  type TenantInput,
+} from "./tenants";
 
 const base: TenantInput = {
+  who: "new",
+  tenantId: "",
   name: "  Amira Khan ",
   phone: " 07700 900123 ",
   email: " Amira@Example.com ",
@@ -37,9 +44,12 @@ describe("tenantSchema", () => {
 
   it("cleans up a tenant with no deposit", () => {
     expect(tenantSchema.parse(base)).toEqual({
-      name: "Amira Khan",
-      phone: "07700 900123",
-      email: "amira@example.com",
+      tenant: {
+        kind: "new",
+        name: "Amira Khan",
+        phone: "07700 900123",
+        email: "amira@example.com",
+      },
       rentPence: 55_000,
       dueDay: 5,
       startDate: "2026-01-05",
@@ -50,7 +60,10 @@ describe("tenantSchema", () => {
   it("only needs a name, rent, due day and move-in date", () => {
     expect(
       tenantSchema.parse({ ...base, phone: "", email: "", deposit: "" }),
-    ).toMatchObject({ phone: null, email: null, depositPence: 0 });
+    ).toMatchObject({
+      tenant: { kind: "new", phone: null, email: null },
+      depositPence: 0,
+    });
   });
 
   it("turns pounds into whole pence without rounding errors", () => {
@@ -141,6 +154,101 @@ describe("tenantSchema", () => {
     expect(errorsOf(result)).toEqual({
       name: "Please use 200 characters or fewer",
       phone: "Please use 40 characters or fewer",
+    });
+  });
+});
+
+describe("tenantSchema with someone already in the list", () => {
+  const tenantId = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps only the tenant's id, not the typed contact boxes", () => {
+    expect(
+      tenantSchema.parse({
+        ...base,
+        who: "existing",
+        tenantId,
+        name: "",
+        email: "not an email",
+      }),
+    ).toEqual({
+      tenant: { kind: "existing", id: tenantId },
+      rentPence: 55_000,
+      dueDay: 5,
+      startDate: "2026-01-05",
+      depositPence: 0,
+    });
+  });
+
+  it("asks you to choose a tenant", () => {
+    for (const value of ["", "taylor"]) {
+      expect(
+        errorsOf(
+          tenantSchema.safeParse({ ...base, who: "existing", tenantId: value }),
+        ).tenantId,
+      ).toBe("Choose a tenant");
+    }
+  });
+
+  it("refuses an unknown choice", () => {
+    expect(
+      tenantSchema.safeParse({ ...base, who: "someone" } as unknown).success,
+    ).toBe(false);
+  });
+
+  it("still checks the rent on step 1 answers", () => {
+    const errors = errorsOf(
+      tenantSchema.safeParse({ ...base, name: "", rent: "" }),
+    );
+    // Both are reported at once, so the first step can show the name error.
+    expect(errors.name).toBe("Enter the tenant's name");
+    expect(errors.rent).toBe("Enter the rent they pay each month");
+  });
+});
+
+describe("tenancySchema", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-29T12:00:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("cleans up the rent, dates and deposit", () => {
+    expect(
+      tenancySchema.parse({
+        rent: "600",
+        dueDay: "1",
+        startDate: "2026-02-01",
+        deposit: "650.50",
+      }),
+    ).toEqual({
+      rentPence: 60_000,
+      dueDay: 1,
+      startDate: "2026-02-01",
+      depositPence: 65_050,
+    });
+  });
+
+  it("asks for the rent, due day and move-in date", () => {
+    expect(
+      errorsOf(
+        tenancySchema.safeParse({ rent: "", dueDay: "", startDate: "" }),
+      ),
+    ).toEqual({
+      rent: "Enter the rent they pay each month",
+      dueDay: "Choose the day it is due",
+      startDate: "Enter the date they moved in",
     });
   });
 });

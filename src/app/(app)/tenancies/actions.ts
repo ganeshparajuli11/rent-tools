@@ -3,14 +3,17 @@
 import { revalidatePath } from "next/cache";
 
 import type { ActionResult } from "@/lib/action-result";
-import { removeTenantDetailsSchema } from "@/lib/validation/data-rights";
 import { idSchema } from "@/lib/validation/homes";
-import { tenantPlaceSchema, tenantSchema } from "@/lib/validation/tenants";
+import {
+  tenancySchema,
+  tenantPlaceSchema,
+  tenantSchema,
+} from "@/lib/validation/tenants";
 import { invalidInput, runAction } from "@/server/run-action";
-import * as tenants from "@/server/tenants";
+import * as tenancies from "@/server/tenancies";
 
 /**
- * Server actions for tenants. Each one:
+ * Server actions for tenancies. Each one:
  *  1. validates input with the shared Zod schema,
  *  2. goes through runAction (src/server/run-action.ts), which checks the
  *     session, applies the rate limiter and runs the data function with the
@@ -18,12 +21,14 @@ import * as tenants from "@/server/tenants";
  *     organisation on the server and writes audit_log.
  */
 
-const TENANT_NOT_FOUND = "We could not find that tenant.";
+const TENANT_NOT_FOUND = "We could not find that tenancy.";
 
-function refresh(homeId: string, tenantId?: string) {
+function refresh(homeId: string, tenancyId?: string) {
   revalidatePath("/homes");
   revalidatePath(`/homes/${homeId}`);
-  if (tenantId) revalidatePath(`/tenants/${tenantId}`);
+  if (tenancyId) revalidatePath(`/tenancies/${tenancyId}`);
+  // Each tenant's page lists their tenancies.
+  revalidatePath("/tenants", "layout");
   // Tenants change what the rent page and the dashboard show.
   revalidatePath("/rent");
   revalidatePath("/dashboard");
@@ -41,7 +46,7 @@ export async function createTenantAction(
   if (!parsed.success) return invalidInput(parsed.error);
 
   const result = await runAction("tenants", "createTenant", (ctx) =>
-    tenants.createTenant(ctx, where.data, parsed.data),
+    tenancies.createTenant(ctx, where.data, parsed.data),
   );
   if (result.ok) refresh(where.data.homeId, result.data.id);
   return result;
@@ -53,11 +58,11 @@ export async function updateTenantAction(
 ): Promise<ActionResult> {
   const tenantId = idSchema.safeParse(id);
   if (!tenantId.success) return { ok: false, error: TENANT_NOT_FOUND };
-  const parsed = tenantSchema.safeParse(input);
+  const parsed = tenancySchema.safeParse(input);
   if (!parsed.success) return invalidInput(parsed.error);
 
   const result = await runAction("tenants", "updateTenant", (ctx) =>
-    tenants.updateTenant(ctx, tenantId.data, parsed.data),
+    tenancies.updateTenant(ctx, tenantId.data, parsed.data),
   );
   if (!result.ok) return result;
   refresh(result.data.homeId, tenantId.data);
@@ -71,7 +76,7 @@ export async function moveTenantOutAction(
   if (!tenantId.success) return { ok: false, error: TENANT_NOT_FOUND };
 
   const result = await runAction("tenants", "moveTenantOut", (ctx) =>
-    tenants.moveTenantOut(ctx, tenantId.data),
+    tenancies.moveTenantOut(ctx, tenantId.data),
   );
   if (!result.ok) return result;
   refresh(result.data.homeId, tenantId.data);
@@ -85,32 +90,9 @@ export async function undoMoveTenantOutAction(
   if (!tenantId.success) return { ok: false, error: TENANT_NOT_FOUND };
 
   const result = await runAction("tenants", "undoMoveTenantOut", (ctx) =>
-    tenants.undoMoveTenantOut(ctx, tenantId.data),
+    tenancies.undoMoveTenantOut(ctx, tenantId.data),
   );
   if (!result.ok) return result;
   refresh(result.data.homeId, tenantId.data);
   return { ok: true, data: { name: result.data.name } };
-}
-
-/**
- * Removes a past tenant's personal details for good (owners only). There is
- * no Undo, so the browser must send `confirm: true`.
- */
-export async function removeTenantDetailsAction(
-  input: unknown,
-): Promise<ActionResult<{ alreadyRemoved: boolean }>> {
-  const parsed = removeTenantDetailsSchema.safeParse(input);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      error: parsed.error.issues[0]?.message ?? TENANT_NOT_FOUND,
-    };
-  }
-
-  const result = await runAction("tenants", "removeTenantDetails", (ctx) =>
-    tenants.removeTenantDetails(ctx, parsed.data.tenantId),
-  );
-  if (!result.ok) return result;
-  refresh(result.data.homeId, parsed.data.tenantId);
-  return { ok: true, data: { alreadyRemoved: result.data.alreadyRemoved } };
 }

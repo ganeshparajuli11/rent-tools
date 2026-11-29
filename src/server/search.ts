@@ -74,7 +74,7 @@ export async function searchRecords(
     tenants: tenants.data.map((tenancy) => ({
       kind: "tenant",
       id: tenancy.id,
-      href: `/tenants/${tenancy.id}`,
+      href: `/tenancies/${tenancy.id}`,
       title: tenancy.tenant_name,
       detail: tenantDetail(tenancy),
     })),

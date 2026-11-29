@@ -1,8 +1,11 @@
 import { z } from "zod";
 
-import { normalisePostcode } from "@/lib/postcode";
-
-import { emailSchema, optionalText, requiredText } from "./common";
+import {
+  optionalEmailSchema,
+  optionalPostcodeSchema,
+  optionalText,
+  requiredText,
+} from "./common";
 import { idSchema } from "./homes";
 
 /**
@@ -23,43 +26,6 @@ export const MAX_OWNER_NOTES = 2000;
 const fullNameSchema = requiredText("Enter the owner's name", 200);
 const companyNameSchema = requiredText("Enter the company's name", 200);
 const contactNameSchema = optionalText(200);
-
-/** Optional email: empty is fine, anything else must look like an email. */
-const optionalEmailSchema = z
-  .string()
-  .optional()
-  .transform((value, ctx) => {
-    const text = value?.trim() ?? "";
-    if (!text) return null;
-    const result = emailSchema.safeParse(text);
-    if (!result.success) {
-      ctx.addIssue({
-        code: "custom",
-        message:
-          result.error.issues[0]?.message ?? "Enter a valid email address",
-      });
-      return z.NEVER;
-    }
-    return result.data;
-  });
-
-/** Optional UK postcode: empty is fine, anything else is normalised. */
-const optionalPostcodeSchema = z
-  .string()
-  .optional()
-  .transform((value, ctx) => {
-    const text = value?.trim() ?? "";
-    if (!text) return null;
-    const normalised = normalisePostcode(text);
-    if (!normalised) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Enter a real UK postcode, like SW1A 1AA",
-      });
-      return z.NEVER;
-    }
-    return normalised;
-  });
 
 /** Adds a field error from a sub-schema, so messages stay in one place. */
 function check<T extends z.ZodType>(

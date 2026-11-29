@@ -77,12 +77,12 @@ export function RemoveTenantDetails({
         Remove {tenantName}&apos;s details?
       </h3>
       <p className="text-base">
-        Their name, phone number, email address and any notes on their payments
-        will be removed for good. This cannot be undone.
+        Their name, phone number, email address, address, notes and any notes on
+        their payments will be removed for good. This cannot be undone.
       </p>
       <p className="text-base text-muted-foreground">
-        Their rent and payments stay, so your totals do not change. They will be
-        shown as &ldquo;Former tenant&rdquo;.
+        Their tenancies, rent and payments stay, so your totals do not change.
+        They will be shown as &ldquo;Former tenant&rdquo;.
       </p>
       <div className="flex flex-col gap-3 sm:flex-row">
         <Button

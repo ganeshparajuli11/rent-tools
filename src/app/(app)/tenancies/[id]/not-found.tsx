@@ -3,12 +3,12 @@ import Link from "next/link";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-export default function TenantNotFound() {
+export default function TenancyNotFound() {
   return (
     <div className="flex flex-col items-start gap-4">
-      <h1 className="text-2xl font-semibold">We could not find that tenant</h1>
+      <h1 className="text-2xl font-semibold">We could not find that tenancy</h1>
       <p className="text-base text-muted-foreground">
-        They may have been removed, or the link is wrong.
+        It may have been removed, or the link is wrong.
       </p>
       <Link
         href="/homes"

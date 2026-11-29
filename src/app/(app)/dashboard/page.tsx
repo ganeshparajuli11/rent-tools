@@ -524,7 +524,7 @@ function RentThisMonth({
                     <span className="flex items-center gap-2.5">
                       <Avatar name={row.tenantName} size="sm" />
                       <Link
-                        href={`/tenants/${row.tenancyId}`}
+                        href={`/tenancies/${row.tenancyId}`}
                         className="inline-flex min-h-10 items-center rounded-lg font-semibold break-words text-ink underline-offset-4 hover:underline"
                       >
                         {row.tenantName}
@@ -570,7 +570,7 @@ function RentThisMonth({
                   <Avatar name={row.tenantName} size="sm" className="mt-1.5" />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <Link
-                      href={`/tenants/${row.tenancyId}`}
+                      href={`/tenancies/${row.tenancyId}`}
                       className="inline-flex min-h-11 items-center self-start text-base font-semibold break-words underline-offset-4 hover:underline"
                     >
                       {row.tenantName}

@@ -3,14 +3,21 @@
 import type { UseFormReturn } from "react-hook-form";
 
 import { DueDayField, TextField } from "@/components/form-fields";
-import type { TenantInput } from "@/lib/validation/tenants";
+import type { TenancyInput, TenantInput } from "@/lib/validation/tenants";
 
 /**
  * Field groups shared by "Add a tenant" (one group per step) and
- * "Edit tenant" (all groups on one page).
+ * "Edit rent and dates" (the rent and deposit groups on one page).
  */
 export type TenantForm = UseFormReturn<TenantInput, unknown, unknown>;
 type FormProp = { form: Pick<TenantForm, "register" | "formState"> };
+
+/** The rent and deposit groups only use the tenancy's own fields. */
+export type TenancyForm = Pick<
+  UseFormReturn<TenancyInput, unknown, unknown>,
+  "register" | "formState"
+>;
+type TenancyFormProp = { form: TenancyForm };
 
 export function TenantContactFields({ form }: FormProp) {
   return (
@@ -45,7 +52,7 @@ export function TenantContactFields({ form }: FormProp) {
 export function TenantRentFields({
   form,
   rentHint = "For example 550 or 550.50",
-}: FormProp & { rentHint?: string }) {
+}: TenancyFormProp & { rentHint?: string }) {
   return (
     <div className="flex flex-col gap-5">
       <TextField
@@ -75,7 +82,7 @@ export function TenantRentFields({
   );
 }
 
-export function TenantDepositFields({ form }: FormProp) {
+export function TenantDepositFields({ form }: TenancyFormProp) {
   return (
     <div className="flex flex-col gap-5">
       <TextField

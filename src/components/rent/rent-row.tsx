@@ -117,7 +117,7 @@ export function RentRowItem({
         <Avatar name={row.tenantName} size="sm" className="mt-1.5" />
         <div className="flex min-w-0 flex-col">
           <Link
-            href={`/tenants/${row.tenantId}`}
+            href={`/tenancies/${row.tenantId}`}
             className="inline-flex min-h-11 items-center self-start text-base font-semibold break-words underline-offset-4 hover:underline"
           >
             {row.tenantName}

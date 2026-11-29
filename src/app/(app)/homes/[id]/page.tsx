@@ -231,7 +231,7 @@ export default async function HomeDetailPage({
                 <SectionCard id="tenant" title="Tenant">
                   {home.wholeHomeTenant ? (
                     <Link
-                      href={`/tenants/${home.wholeHomeTenant.id}`}
+                      href={`/tenancies/${home.wholeHomeTenant.id}`}
                       className="flex items-center gap-3 rounded-2xl border border-border p-4 transition-colors hover:bg-canvas"
                     >
                       <Avatar name={home.wholeHomeTenant.name} />
@@ -279,7 +279,7 @@ export default async function HomeDetailPage({
                         className="flex flex-col py-3 text-base"
                       >
                         <Link
-                          href={`/tenants/${tenant.id}`}
+                          href={`/tenancies/${tenant.id}`}
                           className="inline-flex min-h-11 items-center self-start font-medium break-words underline underline-offset-4"
                         >
                           {tenant.name}

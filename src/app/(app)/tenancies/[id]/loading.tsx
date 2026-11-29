@@ -1,10 +1,10 @@
 import { Skeleton } from "@/components/ui/skeleton";
 
-export default function TenantLoading() {
+export default function TenancyLoading() {
   return (
     <div
       aria-busy="true"
-      aria-label="Loading tenant"
+      aria-label="Loading tenancy"
       className="flex max-w-3xl flex-col gap-6"
     >
       <Skeleton className="h-6 w-32" />

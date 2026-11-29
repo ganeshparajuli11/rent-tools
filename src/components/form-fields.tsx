@@ -230,6 +230,51 @@ export function DueDayField<T extends FieldValues>({
   );
 }
 
+/** A native select (works well on phones) with a "Choose…" first option. */
+export function SelectField<T extends FieldValues>({
+  form,
+  name,
+  label,
+  hint,
+  placeholder,
+  options,
+}: BaseProps<T> & {
+  placeholder: string;
+  options: { value: string; label: string }[];
+}) {
+  const id = `field-${name}`;
+  const error = errorOf(form, name);
+  return (
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id} className="text-base">
+        {label}
+      </FieldLabel>
+      {hint ? (
+        <FieldDescription id={`${id}-hint`} className="text-base">
+          {hint}
+        </FieldDescription>
+      ) : null}
+      <select
+        id={id}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy(id, hint, error)}
+        className="h-12 w-full rounded-lg border border-input bg-background px-3 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive"
+        {...form.register(name)}
+      >
+        <option value="">{placeholder}</option>
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <FieldError id={`${id}-error`} className="text-base">
+        {error}
+      </FieldError>
+    </Field>
+  );
+}
+
 /** Applies server-side field errors to the form and returns the first field. */
 export function applyServerErrors<T extends FieldValues>(
   form: { setError: UseFormSetError<T> },
